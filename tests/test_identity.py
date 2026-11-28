@@ -40,7 +40,7 @@ class IdentityTest(unittest.TestCase):
         device = Device(channel=brom)
 
         with tempfile.TemporaryDirectory() as tmp:
-            descriptor = lidar_brom._open_session(device, write_payload(tmp))
+            descriptor = lidar_brom.open_session(device, write_payload(tmp))
 
         self.assertEqual(descriptor.hwcode.value, 0x8167)
         self.assertTrue(brom.payload_loaded)

@@ -202,6 +202,13 @@ def main():
     check_modemmanager()
 
     dev = Device()
+    try:
+        _install(dev)
+    finally:
+        dev.close()
+
+
+def _install(dev):
     dev.find_device()
 
     # 0.1) Handshake
@@ -213,6 +220,20 @@ def main():
     else:
         load_payload(dev, "../brom-payload/build/mt8163/payload.bin")
     dev.kick_watchdog()
+
+    # 0.2b) Refuse the MT8167 Lidar. This installer has no expdb or Kaeru
+    # guard and would zero RPMB and overwrite expdb, so send the user to the
+    # chain writer that does check both.
+    if not dev.preloader:
+        hwcode = dev.get_hw_code()
+        if hwcode == 0x8167:
+            print(
+                "This is an MT8167 Lidar (hwcode 0x8167). main.py does not "
+                "guard its boot chain; run lidar_chain.py from the Lidar "
+                "Amonet archive instead.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
     # 0.3) Figure out what we are talking to
     identify_device(dev)

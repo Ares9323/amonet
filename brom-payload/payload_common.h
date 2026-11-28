@@ -11,7 +11,11 @@
 
 void hex_dump(const void* data, size_t size);
 void command_loop(struct msdc_host *host);
-// PAYLOAD_DIAG builds send 0xD1A60000|step over USB after each init step,
-// so the last word the host sees names the step that hangs.
-void diag(uint32_t step);
-void diag_word(uint32_t value);
+
+/* USB sync words. command_loop() sends PAYLOAD_READY once the eMMC answers.
+ * MT8167 also sends PAYLOAD_ENTRY_MARKER as soon as main() runs (before any
+ * hardware init) and PAYLOAD_INIT_ERROR instead of PAYLOAD_READY when the eMMC
+ * init fails. The host accepts PAYLOAD_READY alone for the MT8163 payloads. */
+#define PAYLOAD_READY        0xB1B2B3B4u
+#define PAYLOAD_ENTRY_MARKER 0xE1710001u
+#define PAYLOAD_INIT_ERROR   0xE1710BADu

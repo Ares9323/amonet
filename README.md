@@ -19,11 +19,25 @@ trick, writes `stage1.bin` to `0x100A00`, and lets stage1 stage and jump to the
 payload at `0x201000`. The payload itself, its command protocol and the
 `identify`/`read`/`write` safety gates are unchanged.
 
-The transport needs two BROM offsets, and neither has been read from this unit:
-`0xD2E4` (usbdl pointer) comes from the 2019 Echo Plus 2nd Gen loader kit, and
-`0xD7AC` (DA pointer) comes from the aslater3 cupcake work on an hwcode 0x8167
-unit. The `identity` command must confirm the BROM version before any write.
-The MT8163 target keeps its existing GCPU path and builds no stage1.
+The transport uses the usbdl pointer `0xD2E4`, the byte helpers
+`recv`@`0x5E99` and `send`@`0x5EB3`, and the `flush`@`0x7321`; all four were
+read from this unit's BROM dump (`0x40`-`0xD884`). The DA pointer `0xD7AC` has
+not been read from this unit: it comes from the aslater3 cupcake work on an
+hwcode 0x8167 unit. The `identity` command must confirm the BROM version
+before any write. The MT8163 target keeps its existing GCPU path and builds
+no stage1.
+
+On Linux, `cdc_acm` owns interface 0 of the `0e8d:0003` BROM, so the Kamakiri
+control requests fail with EBUSY. The host therefore drives the BROM over pyusb
+bulk endpoints (install `pyusb`), detaching `cdc_acm` for the session and
+reattaching it on close. An explicit `--port` is matched to the same physical
+USB device through its sysfs port path, never to whichever BROM is listed
+first. Without `--port`, a single already attached BROM is tried once, because
+an earlier payload session stays enumerated; if it does not answer the BROM
+handshake the host waits for a freshly enumerated BROM and retries the
+handshake once, before any payload is loaded. Set `AMONET_SERIAL=1` to force
+the tty path instead; the Lidar commands refuse that fallback when pyusb is
+missing, because their control requests need the claimed interface.
 
 The SoC makefile enables stage1 by defining `STAGE1_ADDR`; `mt8167` does, so it
 builds `payload.bin`, `pl.bin` and `stage1.bin`. The GNU cross compiler is used

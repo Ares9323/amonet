@@ -15,39 +15,16 @@
 /*
  * BROM USB transport.
  *
- * MT8163 exposes dword-granular download-agent entry points; the stage calls
- * them directly. MT8167 (Echo Plus 2nd Gen, Lidar) holds unrelated ARM crypto
- * code at those addresses, so it hangs there. The MT8167 BROM instead exposes
- * byte helpers recv(buf,len)@0x5E99 (returns 0) and send(buf,len)@0x5EB3; the
- * dword/data primitives are wrapped over them, big-endian to match the host
- * (modules send every word with p32_be). Proven from the on-device BROM dump
- * 0x40-0xD884 (2026-11-28), ROM table 0xD2E4.
+ * MT8163 exposes dword-granular download-agent entry points, which the stage
+ * calls directly. MT8167 (Echo Plus 2nd Gen, Lidar) holds unrelated ARM crypto
+ * code at those addresses, so it hangs there; its byte helpers live in
+ * mt8167_brom.h, shared with the eMMC payload.
  */
 #ifdef SOC_MT8167
-static int (*brom_recv)(void *, int) = (void *)0x5E99;
-static int (*brom_send)(const void *, int) = (void *)0x5EB3;
-/* putc@0x72B4 only transmits a full 64/512-byte USB packet; flush@0x7321
- * (ROM table 0xD2F0) sends the partial buffer. Without it a 4-byte reply
- * never leaves the device. */
-static void (*brom_flush)(void) = (void *)0x7321;
-static int s1_send_dword(uint32_t v) {
-  uint8_t b[4] = {(uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
-  int r = brom_send(b, 4);
-  brom_flush();
-  return r;
-}
-static uint32_t s1_recv_dword(void) {
-  uint8_t b[4];
-  brom_recv(b, 4);
-  return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | (uint32_t)b[3];
-}
-static int s1_recv_data(void *buf, uint32_t size, int flags) {
-  (void)flags;
-  return brom_recv(buf, (int)size);
-}
-#define send_dword s1_send_dword
-#define recv_dword s1_recv_dword
-#define recv_data s1_recv_data
+#include "mt8167_brom.h"
+#define send_dword brom_send_dword
+#define recv_dword brom_recv_dword
+#define recv_data(buf, size, flags) brom_recv_data(buf, (int)(size), flags)
 #else
 int (*send_dword)() = (void *)0xC047;
 int (*recv_dword)() = (void *)0xC013;

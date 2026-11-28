@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from modules import lidar_brom
-from modules.common import Device
+from modules.common import KAERU_MAGIC, Device
 from tests.helpers import backup_dir, run_cli, write_payload
 from tests.sim.brom import SimulatedBrom
 from tests.sim.emmc import build_image
@@ -233,6 +233,41 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(
             hashlib.sha256(written).hexdigest(), hashlib.sha256(data).hexdigest()
         )
+
+    def test_write_over_an_expdb_holding_kaeru_is_refused(self):
+        first = 0xF00000 // 512
+        head = KAERU_MAGIC + b"\x00" * (512 - len(KAERU_MAGIC))
+        self.image.write(0, first, head)
+        data = _pattern(4096)
+        path = self._input("expdb.bin", data)
+
+        for argv in (("--area", "expdb"), ("--offset", hex(0xF00000))):
+            with self.subTest(argv=argv):
+                code, out, err = self._run(
+                    "write", *argv, "--input", path, "--approve-write"
+                )
+
+                self.assertEqual(code, 2, err)
+                self.assertIn("Kaeru", err)
+                self.assertEqual(self._writes(), [])
+                self.assertEqual(self.image.read(0, first, 1), head)
+
+    def test_readback_mismatch_fails_the_write(self):
+        data = _pattern(4096)
+        path = self._input("misc.bin", data)
+        original = Device.emmc_write_blocks
+
+        def drop_chunk(device, block, chunk):
+            original(device, block, b"\x00" * len(chunk))
+
+        with mock.patch.object(Device, "emmc_write_blocks", drop_chunk):
+            code, out, err = self._run(
+                "write", "--area", "misc", "--input", path, "--approve-write"
+            )
+
+        self.assertEqual(code, 1, err)
+        self.assertIn("readback differs", err)
+        self.assertEqual(out.strip(), "")
 
     def test_absolute_offset_write_round_trips_through_read(self):
         data = _pattern(4096, seed=29)

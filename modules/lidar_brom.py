@@ -6,7 +6,8 @@ Commands:
   with the sha256 of the bytes. ``--output`` also writes the bytes to a file.
 - ``write``: write a named area (with an area-relative ``--offset``) or the
   absolute USER area, behind ``--approve-write``. Only user partitions and
-  boot area 1 are writable; boot area 2 never is.
+  boot area 1 are writable; boot area 2 never is, and expdb is refused once
+  Kaeru's magic is on it.
 
 Inputs: a real USB BROM at 0e8d:0003, or ``--simulate DIR`` for the simulated
 channel built from a reviewed backup. Outputs: JSON, one PASS line for a read,
@@ -21,13 +22,21 @@ import sys
 from pathlib import Path
 
 try:
-    from .common import BLOCKS_PER_WRITE, BromError, Device, Identity, TransferError
+    from .common import (
+        BLOCKS_PER_WRITE,
+        KAERU_MAGIC,
+        BromError,
+        Device,
+        Identity,
+        TransferError,
+    )
     from .device_descriptor import (
         LIDAR,
         TRANSPORT_KAMAKIRI,
         UnsupportedDeviceError,
         descriptor_for_hwcode,
     )
+    from .gpt import parse_gpt_compat
     from .load_payload import (
         aes_write16,
         hw_acquire,
@@ -35,13 +44,21 @@ try:
         load_kamakiri_payload,
     )
 except ImportError:
-    from common import BLOCKS_PER_WRITE, BromError, Device, Identity, TransferError
+    from common import (
+        BLOCKS_PER_WRITE,
+        KAERU_MAGIC,
+        BromError,
+        Device,
+        Identity,
+        TransferError,
+    )
     from device_descriptor import (
         LIDAR,
         TRANSPORT_KAMAKIRI,
         UnsupportedDeviceError,
         descriptor_for_hwcode,
     )
+    from gpt import parse_gpt_compat
     from load_payload import (
         aes_write16,
         hw_acquire,
@@ -150,8 +167,8 @@ def _open_device(args):
     if args.simulate:
         return _simulated_device(args.simulate)
     if args.port:
-        return Device(port=args.port)
-    device = Device()
+        return Device(port=args.port, usb_control=True)
+    device = Device(usb_control=True)
     device.find_device()
     return device
 
@@ -171,18 +188,19 @@ def _simulated_device(directory):
     return Device(channel=SimulatedBrom(image))
 
 
-def _open_session(device, payload_path):
+def open_session(device, payload_path, interactive=True):
+    """Handshake, gate on the hardware code and stage the payload."""
     device.handshake()
     hwcode = device.get_hw_code()
     descriptor = descriptor_for_hwcode(hwcode)
-    _load_payload(device, descriptor, payload_path)
+    _load_payload(device, descriptor, payload_path, interactive)
     return descriptor
 
 
-def _load_payload(device, descriptor, payload_path):
+def _load_payload(device, descriptor, payload_path, interactive=True):
     path = Path(payload_path)
     if descriptor.transport == TRANSPORT_KAMAKIRI:
-        load_kamakiri_payload(device, descriptor, path)
+        load_kamakiri_payload(device, descriptor, path, interactive=interactive)
         return
 
     payload = path.read_bytes()
@@ -364,6 +382,57 @@ def _preflight_write(args, data):
     _check_interrupt(args.simulate_interrupt, first, blocks)
 
 
+def _expdb_holds_kaeru(device, descriptor):
+    """Return True when the descriptor expdb offset already holds Kaeru."""
+    area = descriptor.area("expdb")
+    first = area.offset // descriptor.sector_bytes.value
+    head = device.emmc_read(first)[:len(KAERU_MAGIC)]
+    return head == KAERU_MAGIC
+
+
+def _guard_expdb(device, descriptor, first, blocks):
+    """Refuse a user-area write that lands on an expdb holding Kaeru."""
+    area = descriptor.area("expdb")
+    sector = descriptor.sector_bytes.value
+    expdb_first = area.offset // sector
+    expdb_blocks = (area.length + sector - 1) // sector
+    if first + blocks <= expdb_first or first >= expdb_first + expdb_blocks:
+        return
+    if _expdb_holds_kaeru(device, descriptor):
+        raise WriteRefusal("expdb already holds Kaeru; refusing to overwrite it")
+
+
+def _check_live_gpt(device, descriptor):
+    """Refuse a write unless the live GPT places the chain where we think.
+
+    The expdb guard below indexes the descriptor, so a unit whose GPT differs
+    would leave its real expdb unguarded and write the wrong blocks.
+    """
+    data = _read_blocks(device, "user", 0, 1, 33)
+    try:
+        parts, _, _ = parse_gpt_compat(data)
+    except (ValueError, KeyError, struct.error) as exc:
+        raise WriteRefusal("cannot parse the live GPT: {}".format(exc)) from exc
+
+    sector = descriptor.sector_bytes.value
+    for name in ("expdb", "tee1", "lk_a"):
+        if name not in parts:
+            raise WriteRefusal("live gpt has no {}".format(name))
+        start, count = parts[name]
+        area = descriptor.area(name)
+        if start * sector != area.offset or count * sector != area.length:
+            raise WriteRefusal(
+                "live gpt {} is 0x{:x}+0x{:x}, descriptor expects "
+                "0x{:x}+0x{:x}; refusing to write".format(
+                    name,
+                    start * sector,
+                    count * sector,
+                    area.offset,
+                    area.length,
+                )
+            )
+
+
 def _run_write(device, descriptor, args, data):
     offset = args.offset if args.offset is not None else 0
     part, first, label = _write_layout(descriptor, args.area, offset, len(data))
@@ -376,6 +445,13 @@ def _run_write(device, descriptor, args, data):
     if part:
         device.emmc_switch(part)
     try:
+        if part == 0:
+            _check_live_gpt(device, descriptor)
+            if args.area == "gpt" and _expdb_holds_kaeru(device, descriptor):
+                raise WriteRefusal(
+                    "expdb already holds Kaeru; refusing to rewrite the gpt"
+                )
+            _guard_expdb(device, descriptor, first, blocks)
         done = 0
         while done < blocks:
             count = min(BLOCKS_PER_WRITE, blocks - done)
@@ -391,6 +467,14 @@ def _run_write(device, descriptor, args, data):
                     # A failed chunk stops the transfer at its first block;
                     # report it the same way as the injected stop.
                     raise WriteInterrupted(first + done) from exc
+                written = b"".join(
+                    device.emmc_read(first + done + index)
+                    for index in range(count)
+                )
+                if written != chunk:
+                    raise BromError(
+                        "readback differs at sector {}".format(first + done)
+                    )
                 done += count
             if interrupt is not None and first + done == interrupt:
                 raise WriteInterrupted(interrupt)
@@ -429,9 +513,10 @@ def main(argv=None):
             print("error: {}".format(exc), file=sys.stderr)
             return 1
 
+    device = None
     try:
         device = _open_device(args)
-        descriptor = _open_session(device, args.payload)
+        descriptor = open_session(device, args.payload)
 
         if args.command == "identity":
             identity = _identity(device, descriptor)
@@ -478,6 +563,9 @@ def main(argv=None):
     except (BromError, OSError, RuntimeError, ValueError) as exc:
         print("error: {}".format(exc), file=sys.stderr)
         return 1
+    finally:
+        if device is not None:
+            device.close()
 
 
 if __name__ == "__main__":
