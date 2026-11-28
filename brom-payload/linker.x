@@ -17,5 +17,6 @@ SECTIONS
     . = ALIGN(4);
     __bss_end = .;
   }
+  __payload_end = .;
   /DISCARD/ : { *(.interp) *(.dynsym) *(.dynstr) *(.hash) *(.dynamic) *(.comment) }
 }

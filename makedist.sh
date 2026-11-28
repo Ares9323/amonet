@@ -73,8 +73,8 @@ for DEVICE in "${DEVICES[@]}"; do
   mkdir -p ${OUT}/unlock/amonet/modules
   cp modules/{common.py,gpt.py,handshake.py,handshake2.py,load_payload.py,logger.py,main.py} ${OUT}/unlock/amonet/modules/
 
-  mkdir -p ${OUT}/unlock/amonet/brom-payload/build
-  cp brom-payload/build/{payload.bin,pl.bin} ${OUT}/unlock/amonet/brom-payload/build/
+  mkdir -p ${OUT}/unlock/amonet/brom-payload/build/mt8163
+  cp brom-payload/build/mt8163/{payload.bin,pl.bin} ${OUT}/unlock/amonet/brom-payload/build/mt8163/
 
   cp {bootrom-step.sh,fastboot-step.sh,boot-fastboot.sh,boot-recovery.sh} ${OUT}/unlock/amonet/
   chmod +x ${OUT}/unlock/amonet/*.sh

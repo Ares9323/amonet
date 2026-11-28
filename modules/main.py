@@ -209,9 +209,9 @@ def main():
 
     # 0.2) Load the payload, the way we get it in depends on where we are
     if dev.preloader:
-        load_pl_payload(dev, "../brom-payload/build/pl.bin")
+        load_pl_payload(dev, "../brom-payload/build/mt8163/pl.bin")
     else:
-        load_payload(dev, "../brom-payload/build/payload.bin")
+        load_payload(dev, "../brom-payload/build/mt8163/payload.bin")
     dev.kick_watchdog()
 
     # 0.3) Figure out what we are talking to
