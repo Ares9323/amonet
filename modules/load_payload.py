@@ -137,7 +137,7 @@ def read_stage1(path, cap):
     return data
 
 
-def load_kamakiri_payload(dev, descriptor, payload_path):
+def load_kamakiri_payload(dev, descriptor, payload_path, interactive=True):
     """Stage the payload with the Kamakiri v1 transport.
 
     The BROM DA pointer is rewritten through a USB control-transfer trick so
@@ -161,9 +161,10 @@ def load_kamakiri_payload(dev, descriptor, payload_path):
 
     log("Disable watchdog")
     dev.write32(0x10007000, 0x22000000)
-    if getattr(dev, "simulated", False):
-        # No operator is present in the simulated session; kick once so the
-        # modelled watchdog register sees the same write the real prompt does.
+    if getattr(dev, "simulated", False) or not interactive:
+        # No operator is present in a simulated or unattended session; kick
+        # once so the modelled watchdog register sees the same write the
+        # interactive prompt does.
         dev.write32(0x10007008, 0x1971)
     else:
         thread = UserInputThread()

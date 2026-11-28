@@ -18,7 +18,7 @@ class KamakiriTransportTest(unittest.TestCase):
         device = Device(channel=brom)
 
         with tempfile.TemporaryDirectory() as tmp:
-            descriptor = lidar_brom._open_session(device, write_payload(tmp))
+            descriptor = lidar_brom.open_session(device, write_payload(tmp))
 
         self.assertEqual(descriptor.transport, TRANSPORT_KAMAKIRI)
         self.assertEqual(brom.linecode_requests, 1)

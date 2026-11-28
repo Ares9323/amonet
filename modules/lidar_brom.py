@@ -171,18 +171,19 @@ def _simulated_device(directory):
     return Device(channel=SimulatedBrom(image))
 
 
-def _open_session(device, payload_path):
+def open_session(device, payload_path, interactive=True):
+    """Handshake, gate on the hardware code and stage the payload."""
     device.handshake()
     hwcode = device.get_hw_code()
     descriptor = descriptor_for_hwcode(hwcode)
-    _load_payload(device, descriptor, payload_path)
+    _load_payload(device, descriptor, payload_path, interactive)
     return descriptor
 
 
-def _load_payload(device, descriptor, payload_path):
+def _load_payload(device, descriptor, payload_path, interactive=True):
     path = Path(payload_path)
     if descriptor.transport == TRANSPORT_KAMAKIRI:
-        load_kamakiri_payload(device, descriptor, path)
+        load_kamakiri_payload(device, descriptor, path, interactive=interactive)
         return
 
     payload = path.read_bytes()
@@ -431,7 +432,7 @@ def main(argv=None):
 
     try:
         device = _open_device(args)
-        descriptor = _open_session(device, args.payload)
+        descriptor = open_session(device, args.payload)
 
         if args.command == "identity":
             identity = _identity(device, descriptor)
