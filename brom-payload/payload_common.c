@@ -116,6 +116,16 @@ void command_loop(struct msdc_host *host) {
             }
             break;
         }
+        case 0x1005: {
+            printf("Read EXT_CSD\n");
+            memset(buf, 0, sizeof(buf));
+            if (mmc_read_ext_csd_raw(host, buf) != 0) {
+                printf("Read error!\n");
+            } else {
+                send_data(buf, sizeof(buf));
+            }
+            break;
+        }
         case 0x1002: {
             uint32_t part = recv_dword();
             printf("Switch to partition %d => ", part);

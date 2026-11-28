@@ -71,6 +71,19 @@ def p32_be(x):
     return struct.pack(">I", x)
 
 
+class BromError(Exception):
+    """A BROM session could not complete."""
+
+
+class TransferError(BromError):
+    """A transfer failed at a known area and sector."""
+
+    def __init__(self, message, area, sector):
+        super().__init__(message)
+        self.area = area
+        self.sector = sector
+
+
 class Device:
 
     def __init__(self, port=None, require_pwned=True):
@@ -147,6 +160,17 @@ class Device:
     def check_int(self, test, gold):
         test = struct.unpack('>I', test)[0]
         self.check(test, gold)
+
+    def read_ext_csd(self):
+        """Return the EXT_CSD bytes from payload command 0x1005."""
+        self.dev.write(p32_be(0xf00dd00d))
+        self.dev.write(p32_be(0x1005))
+
+        data = self.dev.read(0x200)
+        if len(data) != 0x200:
+            raise TransferError("EXT_CSD read failed", "ext_csd", 0)
+
+        return data
 
     def _writeb(self, out_str):
         self.dev.write(out_str)

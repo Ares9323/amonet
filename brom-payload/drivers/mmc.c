@@ -152,6 +152,25 @@ int mmc_read(struct msdc_host *host, uint32_t blk, void *buf)
     return msdc_pio_read(host, buf);
 }
 
+int mmc_read_ext_csd_raw(struct msdc_host *host, void *buf)
+{
+    int err;
+    struct mmc_command cmd = { 0 };
+
+    cmd.opcode = MMC_SEND_EXT_CSD;
+
+    cmd.arg = 0;
+    cmd.flags = MMC_RSP_R1 | MMC_CMD_ADTC;
+
+    msdc_set_blknum(host, 1);
+
+    err = msdc_cmd(host, &cmd);
+    if (err)
+        return err;
+
+    return msdc_pio_read(host, buf);
+}
+
 int mmc_write(struct msdc_host *host, uint32_t blk, void *buf)
 {
     int err;
