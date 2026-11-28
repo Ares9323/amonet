@@ -1,12 +1,14 @@
+import json
 import struct
 import sys
 import glob
 import time
+from dataclasses import dataclass
 
-import serial
-from serial.tools import list_ports
-
-from logger import log
+try:
+    from .logger import log
+except ImportError:
+    from logger import log
 
 BAUD = 115200
 TIMEOUT = 5
@@ -25,6 +27,8 @@ def serial_ports ():
         :returns:
             A set containing the serial ports available on the system
     """
+
+    import serial
 
     if sys.platform.startswith("win"):
         ports = [ "COM{0:d}".format(i + 1) for i in range(256) ]
@@ -48,6 +52,8 @@ def serial_ports ():
 
 
 def port_info(port):
+    from serial.tools import list_ports
+
     for info in list_ports.comports():
         if info.device == port:
             return info
@@ -82,6 +88,27 @@ class TransferError(BromError):
         super().__init__(message)
         self.area = area
         self.sector = sector
+
+
+@dataclass(frozen=True)
+class Identity:
+    """What the target reports about itself before any area is read."""
+
+    hwcode: int
+    user_bytes: int
+    boot1_bytes: int
+    sector_bytes: int
+
+    def to_json(self):
+        """Return the identity JSON printed by the ``identity`` command."""
+        return json.dumps(
+            {
+                "hwcode": "0x{:04x}".format(self.hwcode),
+                "user_bytes": self.user_bytes,
+                "boot1_bytes": self.boot1_bytes,
+                "sector_bytes": self.sector_bytes,
+            }
+        )
 
 
 class Device:
@@ -163,6 +190,8 @@ class Device:
         return self.preloader
 
     def find_device(self,preloader=False):
+        import serial
+
         if self.dev:
             raise RuntimeError("Device already found")
 
@@ -215,6 +244,24 @@ class Device:
     def check_int(self, test, gold):
         test = struct.unpack('>I', test)[0]
         self.check(test, gold)
+
+    def get_hw_code(self):
+        """Return the BROM hardware code from GET_HW_CODE (cmd 0xfd)."""
+        if self.dev is None:
+            raise BromError("no BROM channel is open")
+
+        self.dev.write(b"\xfd")
+        if self.dev.read(1) != b"\xfd":
+            raise BromError("GET_HW_CODE was not echoed")
+
+        data = self.dev.read(4)
+        if len(data) != 4:
+            raise BromError("GET_HW_CODE returned a short reply")
+        hwcode, status = struct.unpack(">HH", data)
+        if status != 0:
+            raise BromError("GET_HW_CODE status 0x{:04x}".format(status))
+
+        return hwcode
 
     def read_ext_csd(self):
         """Return the EXT_CSD bytes from payload command 0x1005."""
