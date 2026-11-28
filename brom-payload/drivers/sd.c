@@ -43,6 +43,23 @@ static int msdc_rsp[] = {
 
 static void msdc_dump_info() {}
 
+/* Bounded command polls: a controller that never answers (wrong base, clock
+ * off) returns -ETIMEDOUT instead of hanging the payload. PAYLOAD_DIAG builds
+ * report the poll that expired as step 0xE1..0xE3 plus the status read. */
+uint32_t gpt4_get_current_tick(void);
+void diag(uint32_t step);
+void diag_word(uint32_t value);
+#define MSDC_CMD_POLL_TICKS   (500u * 13000u)   /* 500 ms of GPT4 at 13 MHz */
+
+static int msdc_poll_expired(uint32_t start, uint32_t step, uint32_t status)
+{
+    if ((gpt4_get_current_tick() - start) < MSDC_CMD_POLL_TICKS)
+        return 0;
+    diag(step);
+    diag_word(status);
+    return 1;
+}
+
 void mdelay (unsigned long msec);
 
 #define msdc_retry(expr, retry, cnt,id) \
@@ -423,10 +440,16 @@ static unsigned int msdc_command_start(struct msdc_host   *host,
 
     // tmo = jiffies + timeout;
 
+    uint32_t poll_start = gpt4_get_current_tick();
     if (opcode == MMC_SEND_STATUS) {
         for (;;) {
             if (!sdc_is_cmd_busy())
                 break;
+            if (msdc_poll_expired(poll_start, 0xE1, sdr_read32(SDC_STS))) {
+                cmd->error = (unsigned int)-ETIMEDOUT;
+                msdc_reset_hw(host->id);
+                return cmd->error;
+            }
 #if 0
             if (time_after(jiffies, tmo)) {
                 ERR_MSG("XXX cmd_busy timeout: before CMD<%d>", opcode);    
@@ -444,9 +467,14 @@ static unsigned int msdc_command_start(struct msdc_host   *host,
 #endif
         }
     }else {
-        for (;;) {   
+        for (;;) {
             if (!sdc_is_busy())
                 break;
+            if (msdc_poll_expired(poll_start, 0xE2, sdr_read32(SDC_STS))) {
+                cmd->error = (unsigned int)-ETIMEDOUT;
+                msdc_reset_hw(host->id);
+                return cmd->error;
+            }
 #if 0
             if (time_after(jiffies, tmo)) {
                 ERR_MSG("XXX sdc_busy timeout: before CMD<%d>", opcode);    
@@ -538,7 +566,14 @@ static unsigned int msdc_command_resp_polling(struct msdc_host   *host,
 
     /*polling*/
     // tmo = jiffies + timeout;
+    uint32_t poll_start = gpt4_get_current_tick();
     while (1){
+        if (msdc_poll_expired(poll_start, 0xE3, sdr_read32(MSDC_INT))) {
+            cmd->error = (unsigned int)-ETIMEDOUT;
+            msdc_reset_hw(host->id);
+            host->cmd = NULL;
+            return cmd->error;
+        }
         if (((intsts = sdr_read32(MSDC_INT)) & cmdsts) != 0){
             /* clear all int flag */
 #ifdef MTK_MSDC_USE_CMD23

@@ -70,7 +70,12 @@
 /*--------------------------------------------------------------------------*/
 /* Common Macro                                                             */
 /*--------------------------------------------------------------------------*/
-#define REG_ADDR(x)                 ((volatile u32*)(0x11230000 + OFFSET_##x))
+/* MSDC0 base comes from soc/$(SOC).mk via -DMSDC0_BASE (MT8167 Lidar:
+ * 0x11120000). The fallback keeps the upstream MT8163 address. */
+#ifndef MSDC0_BASE
+#define MSDC0_BASE                  0x11230000
+#endif
+#define REG_ADDR(x)                 ((volatile u32*)(MSDC0_BASE + OFFSET_##x))
 
 /*--------------------------------------------------------------------------*/
 /* Common Definition                                                        */

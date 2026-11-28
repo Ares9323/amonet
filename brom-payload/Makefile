@@ -35,6 +35,7 @@ CFLAGS := -std=gnu99 -Os -fno-builtin-printf -fno-strict-aliasing -fno-builtin-m
 CFLAGS += $(TARGET_FLAGS)
 CFLAGS += $(FREESTANDING_INC) -I$(IDMELIB_DIR) -DIDMELIB_STANDALONE
 CFLAGS += -DMSDC0_BASE=$(MSDC0_BASE) -DCRYPTO_BASE=$(CRYPTO_BASE)
+CFLAGS += $(SOC_DEFINE)
 LDFLAGS := -T linker.x -nodefaultlibs -nostdlib $(LINK_LIBS)
 
 BUILD_DIR := ./build/$(SOC)
