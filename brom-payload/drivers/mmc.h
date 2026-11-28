@@ -491,6 +491,7 @@ struct mmc_core_rpmb_req {
 
 int mmc_init(struct msdc_host *host);
 int mmc_read(struct msdc_host *host, uint32_t blk, void *buf);
+int mmc_read_ext_csd_raw(struct msdc_host *host, void *buf);
 int mmc_write(struct msdc_host *host, uint32_t blk, void *buf);
 int mmc_write_blocks(struct msdc_host *host, uint32_t blk, void *buf, uint32_t blocks);
 int mmc_set_part(struct msdc_host *host, int part);

@@ -1,10 +1,14 @@
 import struct
 import time
 import threading
+from pathlib import Path
 
-from common import CRYPTO_BASE
-
-from logger import log
+try:
+    from .common import CRYPTO_BASE, BromError
+    from .logger import log
+except ImportError:
+    from common import CRYPTO_BASE, BromError
+    from logger import log
 
 
 def init(dev):
@@ -100,6 +104,102 @@ def read_payload(path):
         payload += b"\x00"
 
     return payload
+
+
+DEFAULT_STAGE1 = (
+    Path(__file__).resolve().parent.parent
+    / "brom-payload"
+    / "build"
+    / "mt8167"
+    / "stage1.bin"
+)
+
+
+def stage1_path_for(payload_path):
+    """Prefer stage1.bin beside the payload; fall back to the built default."""
+    sibling = Path(payload_path).with_name("stage1.bin")
+    if sibling.is_file():
+        return sibling
+    return DEFAULT_STAGE1
+
+
+def read_stage1(path, cap):
+    data = Path(path).read_bytes()
+    if not data:
+        raise BromError("stage1 is empty: {}".format(path))
+    if len(data) >= cap:
+        raise BromError(
+            "stage1 is 0x{:x} bytes, must be under the 0x{:x} cap".format(
+                len(data), cap
+            )
+        )
+    log("Load stage1 from {} = 0x{:X} bytes".format(path, len(data)))
+    return data
+
+
+def load_kamakiri_payload(dev, descriptor, payload_path):
+    """Stage the payload with the Kamakiri v1 transport.
+
+    The BROM DA pointer is rewritten through a USB control-transfer trick so
+    the first stage can be written to its staging address, then stage1 loads
+    the eMMC payload and jumps to it.
+    """
+    payload_path = Path(payload_path)
+    payload = read_payload(str(payload_path))
+    if not payload:
+        raise BromError("payload is empty: {}".format(payload_path))
+    if len(payload) > descriptor.payload_max_bytes.value:
+        raise BromError(
+            "payload is 0x{:x} bytes, over the 0x{:x} cap".format(
+                len(payload), descriptor.payload_max_bytes.value
+            )
+        )
+
+    stage1 = read_stage1(
+        stage1_path_for(payload_path), descriptor.stage1_max_bytes.value
+    )
+
+    log("Disable watchdog")
+    dev.write32(0x10007000, 0x22000000)
+    if getattr(dev, "simulated", False):
+        # No operator is present in the simulated session; kick once so the
+        # modelled watchdog register sees the same write the real prompt does.
+        dev.write32(0x10007008, 0x1971)
+    else:
+        thread = UserInputThread()
+        thread.start()
+        while not thread.done:
+            dev.write32(0x10007008, 0x1971)  # low-level watchdog kick
+            time.sleep(1)
+
+    linecode = dev.read_linecode()
+    ptr_da = descriptor.da_ptr.value
+    usbdl = descriptor.brom_usbdl_ptr.value
+    ptr_send = dev.da_read32(usbdl, linecode, ptr_da) + 8
+
+    stage1_addr = descriptor.stage1_addr.value
+    log("Let's rock")
+    dev.da_write(stage1_addr, stage1, linecode, ptr_da)
+    dev.da_write32(ptr_send, stage1_addr, linecode, ptr_da, check_status=False)
+
+    log("Waiting for stage 1 to come online...")
+    data = dev.dev.read(4)
+    if data != b"\xA1\xA2\xA3\xA4":
+        raise BromError(
+            "received {} instead of the stage1 pattern".format(data.hex())
+        )
+    dev.stage1_kick()
+
+    log("Send payload")
+    dev.stage1_write(descriptor.payload_addr.value, payload)
+    dev.stage1_kick()
+
+    log("Let's rock")
+    dev.stage1_jump(descriptor.payload_addr.value)
+
+    log("Wait for the payload to come online...")
+    dev.wait_payload()
+    log("all good")
 
 
 def load_pl_payload(dev, path):

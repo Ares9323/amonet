@@ -8,7 +8,10 @@ import zlib
 from collections import namedtuple
 from io import BufferedReader
 
-from logger import log
+try:
+    from .logger import log
+except ImportError:
+    from logger import log
 
 SIGNATURE = b'EFI PART'
 PRIMARY_GPT_LBA = 1

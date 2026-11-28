@@ -1,12 +1,14 @@
+import json
 import struct
 import sys
 import glob
 import time
+from dataclasses import dataclass
 
-import serial
-from serial.tools import list_ports
-
-from logger import log
+try:
+    from .logger import log
+except ImportError:
+    from logger import log
 
 BAUD = 115200
 TIMEOUT = 5
@@ -25,6 +27,8 @@ def serial_ports ():
         :returns:
             A set containing the serial ports available on the system
     """
+
+    import serial
 
     if sys.platform.startswith("win"):
         ports = [ "COM{0:d}".format(i + 1) for i in range(256) ]
@@ -48,6 +52,8 @@ def serial_ports ():
 
 
 def port_info(port):
+    from serial.tools import list_ports
+
     for info in list_ports.comports():
         if info.device == port:
             return info
@@ -71,15 +77,68 @@ def p32_be(x):
     return struct.pack(">I", x)
 
 
+class BromError(Exception):
+    """A BROM session could not complete."""
+
+
+class TransferError(BromError):
+    """A transfer failed at a known area and sector."""
+
+    def __init__(self, message, area, sector):
+        super().__init__(message)
+        self.area = area
+        self.sector = sector
+
+
+@dataclass(frozen=True)
+class Identity:
+    """What the target reports about itself before any area is read."""
+
+    hwcode: int
+    user_bytes: int
+    boot1_bytes: int
+    sector_bytes: int
+
+    def to_json(self):
+        """Return the identity JSON printed by the ``identity`` command."""
+        return json.dumps(
+            {
+                "hwcode": "0x{:04x}".format(self.hwcode),
+                "user_bytes": self.user_bytes,
+                "boot1_bytes": self.boot1_bytes,
+                "sector_bytes": self.sector_bytes,
+            }
+        )
+
+
 class Device:
 
-    def __init__(self, port=None, require_pwned=True):
-        self.dev = None
+    def __init__(self, port=None, channel=None, require_pwned=True, udev=None):
+        self.dev = channel
+        self.udev = udev
+        # A simulated channel answers control transfers with the modelled BROM
+        # and does not sit behind an operator, so no interactive pause is shown.
+        self.simulated = channel is not None
         self.pid = None
         self.part = None
+        if port and channel is not None:
+            raise ValueError("pass either port or channel, not both")
         if port:
+            import serial
+
             self.detect_mode(port, require_pwned)
             self.dev = serial.Serial(port, BAUD, timeout=TIMEOUT)
+            self._attach_usb()
+
+    def _attach_usb(self):
+        """Find the pyusb handle the Kamakiri control transfers need."""
+        if self.udev is not None or self.preloader:
+            return
+        try:
+            import usb.core
+        except ImportError:
+            return
+        self.udev = usb.core.find(idVendor=0x0E8D, idProduct=0x0003)
 
     @property
     def preloader(self):
@@ -108,6 +167,8 @@ class Device:
         return self.preloader
 
     def find_device(self,preloader=False):
+        import serial
+
         if self.dev:
             raise RuntimeError("Device already found")
 
@@ -139,6 +200,7 @@ class Device:
         self.detect_mode(port, require_pwned = not preloader)
 
         self.dev = serial.Serial(port, BAUD, timeout=TIMEOUT)
+        self._attach_usb()
 
     def check(self, test, gold):
         if test != gold:
@@ -147,6 +209,35 @@ class Device:
     def check_int(self, test, gold):
         test = struct.unpack('>I', test)[0]
         self.check(test, gold)
+
+    def get_hw_code(self):
+        """Return the BROM hardware code from GET_HW_CODE (cmd 0xfd)."""
+        if self.dev is None:
+            raise BromError("no BROM channel is open")
+
+        self.dev.write(b"\xfd")
+        if self.dev.read(1) != b"\xfd":
+            raise BromError("GET_HW_CODE was not echoed")
+
+        data = self.dev.read(4)
+        if len(data) != 4:
+            raise BromError("GET_HW_CODE returned a short reply")
+        hwcode, status = struct.unpack(">HH", data)
+        if status != 0:
+            raise BromError("GET_HW_CODE status 0x{:04x}".format(status))
+
+        return hwcode
+
+    def read_ext_csd(self):
+        """Return the EXT_CSD bytes from payload command 0x1005."""
+        self.dev.write(p32_be(0xf00dd00d))
+        self.dev.write(p32_be(0x1005))
+
+        data = self.dev.read(0x200)
+        if len(data) != 0x200:
+            raise TransferError("EXT_CSD read failed", "ext_csd", 0)
+
+        return data
 
     def _writeb(self, out_str):
         self.dev.write(out_str)
@@ -262,6 +353,132 @@ class Device:
         self.check(self.dev.read(1), cmd)
         self.dev.read(1)
         self.dev.read(2)
+
+    def ctrl_transfer(self, request_type, request, value, index, data):
+        """Route one USB control transfer to the pyusb handle or the channel."""
+        target = self.udev if self.udev is not None else self.dev
+        if not hasattr(target, "ctrl_transfer"):
+            raise BromError("no USB control channel for the Kamakiri DA trick")
+        return target.ctrl_transfer(request_type, request, value, index, data)
+
+    # The BROM's vendor control request returns seven opaque line-code bytes;
+    # the DA trick sends them back followed by one zero byte and a pointer.
+    LINECODE_LEN = 7
+
+    def read_linecode(self):
+        """Return the vendor line code padded to eight bytes."""
+        code = self.ctrl_transfer(0xA1, 0x21, 0, 0, self.LINECODE_LEN)
+        code = bytes(code)
+        if len(code) != self.LINECODE_LEN:
+            raise BromError("short line code: {} bytes".format(len(code)))
+        return code + b"\x00"
+
+    def _da_pointer_write(self, linecode, pointer):
+        # A standard GET_DESCRIPTOR read completes the vendor request that
+        # copies the pointer over the BROM's DA target.
+        self.ctrl_transfer(
+            0x21, 0x20, 0, 0, linecode + struct.pack("<I", pointer)
+        )
+        self.ctrl_transfer(0x80, 0x06, 0x0200, 0, 9)
+
+    def _da_prepare(self, linecode, da_ptr, address):
+        """Repoint the BROM DA window and return the shifted offset."""
+        # Both donor loaders send these three writes before the window walk;
+        # they prime the slot the vendor request copies into, and leaving them
+        # out changes the transfer the BROM sees.
+        for pointer in (da_ptr + 5, da_ptr + 6, da_ptr + 7):
+            self._da_pointer_write(linecode, pointer)
+        if address < 0x40:
+            for pointer in (da_ptr - 2, da_ptr - 3, da_ptr - 4, da_ptr - 5):
+                self._da_pointer_write(linecode, pointer)
+            return address
+        for pointer in (da_ptr - 2, da_ptr - 3, da_ptr - 4):
+            self._da_pointer_write(linecode, pointer)
+        return address - 0x40
+
+    def cmd_da(self, direction, offset, length, data=None, check_status=True):
+        """Issue one BROM DA frame (0xda) for a read or write."""
+        self.dev.write(b"\xda")
+        self.check(self.dev.read(1), b"\xda")
+        self.dev.write(p32_be(direction))
+        self.check_int(self.dev.read(4), direction)
+        self.dev.write(p32_be(offset))
+        self.check_int(self.dev.read(4), offset)
+        self.dev.write(p32_be(length))
+        self.check_int(self.dev.read(4), length)
+        self.check(self.dev.read(2), b"\x00\x00")
+
+        if direction & 1:
+            if data is None:
+                raise BromError("DA write without data")
+            self.dev.write(data)
+            result = None
+        else:
+            result = self.dev.read(length)
+            if len(result) != length:
+                raise BromError("short DA read: {} of {} bytes".format(
+                    len(result), length
+                ))
+
+        if check_status:
+            self.check(self.dev.read(2), b"\x00\x00")
+        return result
+
+    def _da_prime(self):
+        # The donor loader warms the DA path before the first pointer rewrite.
+        # Its failure is not fatal: the access below reports the real error.
+        try:
+            self.cmd_da(0, 0, 1)
+            self.read32(0x10007050)
+        except (BromError, RuntimeError):
+            pass
+
+    def da_read32(self, address, linecode, da_ptr):
+        """Read one little-endian word from an arbitrary address over DA."""
+        self._da_prime()
+        offset = self._da_prepare(linecode, da_ptr, address)
+        data = self.cmd_da(0, offset, 4)
+        return struct.unpack("<I", data)[0]
+
+    def da_write32(self, address, value, linecode, da_ptr, check_status=True):
+        """Write one little-endian word to an arbitrary address over DA."""
+        self._da_prime()
+        offset = self._da_prepare(linecode, da_ptr, address)
+        self.cmd_da(1, offset, 4, struct.pack("<I", value), check_status)
+
+    def da_write(self, address, data, linecode, da_ptr, check_status=True):
+        """Write a byte string to an arbitrary address over DA."""
+        self._da_prime()
+        offset = self._da_prepare(linecode, da_ptr, address)
+        self.cmd_da(1, offset, len(data), data, check_status)
+
+    # First-stage protocol: the stage1 program answers these frames after its
+    # own 0xa1a2a3a4 ready magic. Payload commands start after it jumps.
+    PROTOCOL_MAGIC = 0xF00DD00D
+
+    def stage1_write(self, address, data):
+        """Stage a blob at ``address`` through stage1 command 0x4000."""
+        self.dev.write(p32_be(self.PROTOCOL_MAGIC))
+        self.dev.write(p32_be(0x4000))
+        self.dev.write(p32_be(address))
+        self.dev.write(p32_be(len(data)))
+        self.dev.write(data)
+        code = self.dev.read(4)
+        if code != b"\xd0\xd0\xd0\xd0":
+            raise BromError(
+                "stage1 refused the payload write: {}".format(code.hex())
+            )
+
+    def stage1_jump(self, address):
+        """Enter the staged payload through stage1 command 0x4001."""
+        self.dev.write(p32_be(self.PROTOCOL_MAGIC))
+        self.dev.write(p32_be(0x4001))
+        self.dev.write(p32_be(address))
+
+    def stage1_kick(self):
+        """Kick the watchdog through stage1 command 0x3001."""
+        self.dev.write(p32_be(self.PROTOCOL_MAGIC))
+        self.dev.write(p32_be(0x3001))
 
     def wait_payload(self):
         data = self.dev.read(4)

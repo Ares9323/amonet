@@ -10,6 +10,44 @@ This is an exploit chain for some models of the Amazon Echo Show. It contains a 
 | Echo Show 8 1st Gen (2019) | crown | AEOCW | https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-show-8-1st-gen-2019-crown.4766687/ |
 | Echo Show 5 2nd Gen (2021) | cronos | AEOCN | https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-show-5-2nd-gen-2021-cronos.4772596/ |
 
+## Lidar (Echo Plus 2nd Gen) transport
+
+The MT8167 Lidar target loads its eMMC payload with the Kamakiri v1 transport
+instead of the MT8163 GCPU patch. The host stops the watchdog, reads the BROM
+usbdl pointer, rewrites the DA pointer through the vendor control-transfer
+trick, writes `stage1.bin` to `0x100A00`, and lets stage1 stage and jump to the
+payload at `0x201000`. The payload itself, its command protocol and the
+`identify`/`read`/`write` safety gates are unchanged.
+
+The transport needs two BROM offsets, and neither has been read from this unit:
+`0xD2E4` (usbdl pointer) comes from the 2019 Echo Plus 2nd Gen loader kit, and
+`0xD7AC` (DA pointer) comes from the aslater3 cupcake work on an hwcode 0x8167
+unit. The `identity` command must confirm the BROM version before any write.
+The MT8163 target keeps its existing GCPU path and builds no stage1.
+
+The SoC makefile enables stage1 by defining `STAGE1_ADDR`; `mt8167` does, so it
+builds `payload.bin`, `pl.bin` and `stage1.bin`. The GNU cross compiler is used
+when it is on `PATH`; otherwise the Makefile falls back to clang, ld.lld and
+llvm-objcopy. Results land under `brom-payload/build/<soc>/`:
+
+```sh
+make -C brom-payload SOC=mt8167
+```
+
+The host looks for `stage1.bin` beside the file passed as `--payload`, then at
+the built default path.
+
+## Tests
+
+The simulated-BROM tests need the reviewed backup directory in `LIDAR_BACKUP_DIR`:
+
+```sh
+LIDAR_BACKUP_DIR=/path/to/reviewed-backup python3 -m unittest discover -s tests -v
+```
+
+Tests that need the image skip with a printed reason when the variable is unset. The
+`--simulate DIR` command option still takes an explicit directory.
+
 ## License
 
 `brom-payload` includes code from Linux kernel, and is therefore licensed under GPLv2.
