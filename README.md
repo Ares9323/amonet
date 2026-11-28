@@ -51,6 +51,44 @@ make -C brom-payload SOC=mt8167
 The host looks for `stage1.bin` beside the file passed as `--payload`, then at
 the built default path.
 
+## Building and publishing the Lidar archive
+
+The Lidar release is not a fastbrick ZIP. `makedist.sh lidar` stages the BROM
+flow and the three chain images, then writes a deterministic archive with
+sorted members and fixed metadata:
+
+```sh
+make -C brom-payload SOC=mt8167
+./makedist.sh lidar
+```
+
+The result is `dist/lidar/amonet-lidar-v1.0.0.zip` (1,377,967 bytes), laid out
+as:
+
+```text
+amonet/bootrom-step.sh
+amonet/bin/preloader.img
+amonet/bin/lidar-kaeru.bin
+amonet/bin/tee-payload.bin
+amonet/brom-payload/build/mt8167/payload.bin
+amonet/modules/...
+```
+
+Maintainers attach that file to the `lidar-v1.0.0` GitHub release. Users
+download it from:
+
+```text
+https://github.com/TomGrozev/amonet/releases/download/lidar-v1.0.0/amonet-lidar-v1.0.0.zip
+```
+
+Run `bash bootrom-step.sh` from the extracted `amonet/` tree with the unit in
+MT8167 BROM. The script clears the preloader header in BOOT0 area 1, writes
+Kaeru into `expdb` and Koboreru into `tee1`, writes the signed 2019 preloader
+into BOOT0 area 1 with sector 0 last, and verifies each write by readback.
+BOOT1 is never written. The last line it prints is
+`AMONET LIDAR CHAIN WRITTEN`. LibreEcho verifies the archive and runs the same
+script through its `--amonet-zip` option.
+
 ## Tests
 
 The simulated-BROM tests need the reviewed backup directory in `LIDAR_BACKUP_DIR`:
