@@ -37,6 +37,17 @@ make -C brom-payload SOC=mt8167
 The host looks for `stage1.bin` beside the file passed as `--payload`, then at
 the built default path.
 
+## Tests
+
+The simulated-BROM tests need the reviewed backup directory in `LIDAR_BACKUP_DIR`:
+
+```sh
+LIDAR_BACKUP_DIR=/path/to/reviewed-backup python3 -m unittest discover -s tests -v
+```
+
+Tests that need the image skip with a printed reason when the variable is unset. The
+`--simulate DIR` command option still takes an explicit directory.
+
 ## License
 
 `brom-payload` includes code from Linux kernel, and is therefore licensed under GPLv2.
