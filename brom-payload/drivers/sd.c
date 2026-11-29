@@ -44,20 +44,13 @@ static int msdc_rsp[] = {
 static void msdc_dump_info() {}
 
 /* Bounded command polls: a controller that never answers (wrong base, clock
- * off) returns -ETIMEDOUT instead of hanging the payload. PAYLOAD_DIAG builds
- * report the poll that expired as step 0xE1..0xE3 plus the status read. */
+ * off) returns -ETIMEDOUT instead of hanging the payload. */
 uint32_t gpt4_get_current_tick(void);
-void diag(uint32_t step);
-void diag_word(uint32_t value);
 #define MSDC_CMD_POLL_TICKS   (500u * 13000u)   /* 500 ms of GPT4 at 13 MHz */
 
-static int msdc_poll_expired(uint32_t start, uint32_t step, uint32_t status)
+static int msdc_poll_expired(uint32_t start)
 {
-    if ((gpt4_get_current_tick() - start) < MSDC_CMD_POLL_TICKS)
-        return 0;
-    diag(step);
-    diag_word(status);
-    return 1;
+    return (gpt4_get_current_tick() - start) >= MSDC_CMD_POLL_TICKS;
 }
 
 void mdelay (unsigned long msec);
@@ -445,7 +438,7 @@ static unsigned int msdc_command_start(struct msdc_host   *host,
         for (;;) {
             if (!sdc_is_cmd_busy())
                 break;
-            if (msdc_poll_expired(poll_start, 0xE1, sdr_read32(SDC_STS))) {
+            if (msdc_poll_expired(poll_start)) {
                 cmd->error = (unsigned int)-ETIMEDOUT;
                 msdc_reset_hw(host->id);
                 return cmd->error;
@@ -470,7 +463,7 @@ static unsigned int msdc_command_start(struct msdc_host   *host,
         for (;;) {
             if (!sdc_is_busy())
                 break;
-            if (msdc_poll_expired(poll_start, 0xE2, sdr_read32(SDC_STS))) {
+            if (msdc_poll_expired(poll_start)) {
                 cmd->error = (unsigned int)-ETIMEDOUT;
                 msdc_reset_hw(host->id);
                 return cmd->error;
@@ -568,7 +561,7 @@ static unsigned int msdc_command_resp_polling(struct msdc_host   *host,
     // tmo = jiffies + timeout;
     uint32_t poll_start = gpt4_get_current_tick();
     while (1){
-        if (msdc_poll_expired(poll_start, 0xE3, sdr_read32(MSDC_INT))) {
+        if (msdc_poll_expired(poll_start)) {
             cmd->error = (unsigned int)-ETIMEDOUT;
             msdc_reset_hw(host->id);
             host->cmd = NULL;

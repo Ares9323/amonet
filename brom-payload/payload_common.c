@@ -54,36 +54,13 @@ out:
     return idme;
 }
 
-// Set when the entry code already sent the 0xB1B2B3B4 sync word (MT8167:
-// sent before any hardware init so a hang there is told apart from a payload
-// that never ran).
-int payload_synced = 0;
-
-void diag(uint32_t step) {
-#ifdef PAYLOAD_DIAG
-    send_dword(0xD1A60000u | (step & 0xFFFFu));
-#else
-    (void)step;
-#endif
-}
-
-void diag_word(uint32_t value) {
-#ifdef PAYLOAD_DIAG
-    send_dword(value);
-#else
-    (void)value;
-#endif
-}
-
 void command_loop(struct msdc_host *host) {
     char buf[0x200] = { 0 };
     int ret = 0;
 
     printf("Entering command loop\n");
 
-    if (!payload_synced)
-        send_dword(0xB1B2B3B4);
-    payload_synced = 1;
+    send_dword(PAYLOAD_READY);
 
     while (1) {
         memset(buf, 0, sizeof(buf));

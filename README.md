@@ -19,11 +19,13 @@ trick, writes `stage1.bin` to `0x100A00`, and lets stage1 stage and jump to the
 payload at `0x201000`. The payload itself, its command protocol and the
 `identify`/`read`/`write` safety gates are unchanged.
 
-The transport needs two BROM offsets, and neither has been read from this unit:
-`0xD2E4` (usbdl pointer) comes from the 2019 Echo Plus 2nd Gen loader kit, and
-`0xD7AC` (DA pointer) comes from the aslater3 cupcake work on an hwcode 0x8167
-unit. The `identity` command must confirm the BROM version before any write.
-The MT8163 target keeps its existing GCPU path and builds no stage1.
+The transport uses the usbdl pointer `0xD2E4`, the byte helpers
+`recv`@`0x5E99` and `send`@`0x5EB3`, and the `flush`@`0x7321`; all four were
+read from this unit's BROM dump (`0x40`-`0xD884`). The DA pointer `0xD7AC` has
+not been read from this unit: it comes from the aslater3 cupcake work on an
+hwcode 0x8167 unit. The `identity` command must confirm the BROM version
+before any write. The MT8163 target keeps its existing GCPU path and builds
+no stage1.
 
 The SoC makefile enables stage1 by defining `STAGE1_ADDR`; `mt8167` does, so it
 builds `payload.bin`, `pl.bin` and `stage1.bin`. The GNU cross compiler is used
@@ -48,8 +50,7 @@ make -C brom-payload SOC=mt8167
 ./makedist.sh lidar
 ```
 
-The result is `dist/lidar/amonet-lidar-v1.0.0.zip` (1,377,967 bytes), laid out
-as:
+The result is `dist/lidar/amonet-lidar-v1.0.0.zip`, laid out as:
 
 ```text
 amonet/bootrom-step.sh
@@ -57,6 +58,7 @@ amonet/bin/preloader.img
 amonet/bin/lidar-kaeru.bin
 amonet/bin/tee-payload.bin
 amonet/brom-payload/build/mt8167/payload.bin
+amonet/brom-payload/build/mt8167/stage1.bin
 amonet/modules/...
 ```
 

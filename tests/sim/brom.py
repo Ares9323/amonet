@@ -13,6 +13,9 @@ eMMC write request the simulated target accepted as a dict with ``part``,
 import struct
 
 PAYLOAD_MAGIC = 0xF00DD00D
+# The MT8167 payload sends this before the eMMC init, then PAYLOAD_READY.
+PAYLOAD_ENTRY_MARKER = 0xE1710001
+PAYLOAD_READY = 0xB1B2B3B4
 
 # The MT8163 loader patches this BROM return slot to enter the staged payload.
 # It is inherited here and not captured on MT8167; the simulator only needs it
@@ -289,7 +292,7 @@ class SimulatedBrom:
     def _finish_write32(self):
         if self._addr == PAYLOAD_JUMP_PTR:
             self.payload_loaded = True
-            self._out.extend(b"\xB1\xB2\xB3\xB4")
+            self._out.extend(struct.pack(">I", PAYLOAD_READY))
             self._phase = "payload_magic"
         else:
             self._out.extend(b"\x00\x01")
@@ -473,7 +476,8 @@ class SimulatedBrom:
         if address != 0x201000 or not self.staged_payload:
             raise ProtocolError("stage1 jump to 0x{:x}".format(address))
         self.payload_loaded = True
-        self._out.extend(b"\xB1\xB2\xB3\xB4")
+        self._out.extend(struct.pack(">I", PAYLOAD_ENTRY_MARKER))
+        self._out.extend(struct.pack(">I", PAYLOAD_READY))
         self._phase = "payload_magic"
         return True
 

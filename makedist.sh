@@ -14,14 +14,17 @@ build_lidar() {
   local OUT="dist/lidar"
   local STAGE="${OUT}/full"
 
-  if [ ! -f brom-payload/build/mt8167/payload.bin ]; then
+  if [ ! -f brom-payload/build/mt8167/payload.bin ] || \
+     [ ! -f brom-payload/build/mt8167/stage1.bin ]; then
     # The Makefile prefers arm-none-eabi-gcc on PATH and the payload build is
-    # the same one the BROM flow stages.
+    # the same one the BROM flow stages. It emits both payload.bin and the
+    # stage1.bin the Kamakiri transport writes to 0x100A00.
     make -C brom-payload SOC=mt8167
   fi
 
   for f in bin/preloader.img bin/lidar-kaeru.bin bin/tee-payload.bin \
-           brom-payload/build/mt8167/payload.bin; do
+           brom-payload/build/mt8167/payload.bin \
+           brom-payload/build/mt8167/stage1.bin; do
     if [ ! -f "$f" ]; then
       echo "error: $f is missing, refusing to build $ZIP_NAME" >&2
       return 1
@@ -33,7 +36,9 @@ build_lidar() {
            "$STAGE/amonet/brom-payload/build/mt8167"
   cp bin/preloader.img bin/lidar-kaeru.bin bin/tee-payload.bin "$STAGE/amonet/bin/"
   cp modules/*.py "$STAGE/amonet/modules/"
-  cp brom-payload/build/mt8167/payload.bin "$STAGE/amonet/brom-payload/build/mt8167/"
+  cp brom-payload/build/mt8167/payload.bin \
+     brom-payload/build/mt8167/stage1.bin \
+     "$STAGE/amonet/brom-payload/build/mt8167/"
   cp bootrom-step.sh "$STAGE/amonet/"
 
   python3 - "$STAGE" "$OUT/$ZIP_NAME" <<'PY'

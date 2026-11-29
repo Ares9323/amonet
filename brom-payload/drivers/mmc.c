@@ -1087,10 +1087,14 @@ int mmc_init(struct msdc_host *host) {
 
     ret = mmc_go_idle(host);
     printf("GO_IDLE = 0x%08X\n", ret);
+    if (ret)
+        return ret;
 
     uint32_t ocr = 0;
     ret = mmc_send_op_cond(host, 0, &ocr);
     printf("SEND_OP_COND = 0x%08X ocr = 0x%08X\n", ret, ocr);
+    if (ret)
+        return ret;
 
     ocr = mmc_select_voltage(host, ocr);
     ocr |= 1 << 30;
@@ -1098,10 +1102,14 @@ int mmc_init(struct msdc_host *host) {
     uint32_t rocr = 0;
     ret = mmc_send_op_cond(host, ocr, &rocr);
     printf("SEND_OP_COND = 0x%08X ocr = 0x%08X\n", ret, rocr);
+    if (ret)
+        return ret;
 
     uint32_t cid[4] = { 0 };
     ret = mmc_all_send_cid(host, cid);
     printf("ALL_SEND_CID = 0x%08X cid = 0x%08X 0x%08X 0x%08X 0x%08X\n", ret, cid[0], cid[1], cid[2], cid[3]);
+    if (ret)
+        return ret;
 
     uint32_t cid_be[4] = { 0 };
     for (int i = 0; i < 4; ++i)
@@ -1110,9 +1118,13 @@ int mmc_init(struct msdc_host *host) {
 
     ret = mmc_set_relative_addr(host, 1);
     printf("SET_RELATIVE_ADDR = 0x%08X\n", ret);
+    if (ret)
+        return ret;
 
     ret = mmc_select_card(host, 1);
     printf("SELECT_CARD = 0x%08X\n", ret);
+    if (ret)
+        return ret;
 
     return 0;
 }

@@ -456,6 +456,13 @@ class Device:
     # own 0xa1a2a3a4 ready magic. Payload commands start after it jumps.
     PROTOCOL_MAGIC = 0xF00DD00D
 
+    # Payload sync words. PAYLOAD_READY is sent once the eMMC answers; MT8167
+    # payloads first send PAYLOAD_ENTRY_MARKER when main() starts and
+    # PAYLOAD_INIT_ERROR instead of READY when the eMMC init fails.
+    PAYLOAD_READY = 0xB1B2B3B4
+    PAYLOAD_ENTRY_MARKER = 0xE1710001
+    PAYLOAD_INIT_ERROR = 0xE1710BAD
+
     def stage1_write(self, address, data):
         """Stage a blob at ``address`` through stage1 command 0x4000."""
         self.dev.write(p32_be(self.PROTOCOL_MAGIC))
@@ -482,7 +489,13 @@ class Device:
 
     def wait_payload(self):
         data = self.dev.read(4)
-        if data != b"\xB1\xB2\xB3\xB4":
+        if data == struct.pack(">I", self.PAYLOAD_ENTRY_MARKER):
+            data = self.dev.read(4)
+            if data == struct.pack(">I", self.PAYLOAD_INIT_ERROR):
+                raise RuntimeError(
+                    "payload reported an eMMC init failure instead of the ready pattern"
+                )
+        if data != struct.pack(">I", self.PAYLOAD_READY):
             raise RuntimeError("received {} instead of expected pattern".format(data))
 
     def emmc_read(self, idx):
