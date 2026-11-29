@@ -30,9 +30,12 @@ control requests fail with EBUSY. The host therefore drives the BROM over pyusb
 bulk endpoints (install `pyusb`), detaching `cdc_acm` for the session and
 reattaching it on close. An explicit `--port` is matched to the same physical
 USB device through its sysfs port path, never to whichever BROM is listed
-first. Set `AMONET_SERIAL=1` to force the tty path instead; the Lidar commands
-refuse that fallback when pyusb is missing, because their control requests need
-the claimed interface.
+first. Without `--port`, a single already attached BROM is tried once, because
+an earlier payload session stays enumerated; if it does not answer the BROM
+handshake the host waits for a freshly enumerated BROM and retries the
+handshake once, before any payload is loaded. Set `AMONET_SERIAL=1` to force
+the tty path instead; the Lidar commands refuse that fallback when pyusb is
+missing, because their control requests need the claimed interface.
 
 The SoC makefile enables stage1 by defining `STAGE1_ADDR`; `mt8167` does, so it
 builds `payload.bin`, `pl.bin` and `stage1.bin`. The GNU cross compiler is used

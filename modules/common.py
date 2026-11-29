@@ -90,9 +90,9 @@ def _usb_location(dev):
     return "{}-{}".format(dev.bus, ".".join(str(p) for p in ports))
 
 
-def _usb_identity(dev):
-    """Stable discovery identity: physical port first, then bus/address."""
-    return _usb_location(dev) or (dev.bus, dev.address)
+def _usb_enumeration(dev):
+    """Enumeration identity; a reconnect gets a new bus/address."""
+    return (dev.bus, dev.address)
 
 
 def _brom_devices(usb):
@@ -138,6 +138,21 @@ def usb_device_for_port(port, usb=None):
         ]
         if len(matched) == 1:
             return matched[0]
+        if len(matched) > 1:
+            raise RuntimeError(
+                "serial port {} matches {} BROM USB devices by serial".format(
+                    port, len(matched)
+                )
+            )
+
+    # A lone device is only a safe fallback when pyserial gave no identifier
+    # at all; a mismatched location or serial means this is a different unit.
+    if location or serial_number:
+        raise RuntimeError(
+            "cannot match serial port {} to the attached BROM USB device".format(
+                port
+            )
+        )
 
     if len(devices) == 1:
         return devices[0]
@@ -149,22 +164,72 @@ def usb_device_for_port(port, usb=None):
     )
 
 
-def wait_for_fresh_brom(usb, poll=0.25):
+def _brom_baseline(devices):
+    """Map physical location to the enumeration ids already attached there.
+
+    A persistent payload session keeps its bus/address, while a reconnect at
+    the same physical port gets a new one, so recording both distinguishes
+    the two.
+    """
+    baseline = {}
+    for dev in devices:
+        baseline.setdefault(_usb_location(dev), set()).add(_usb_enumeration(dev))
+    return baseline
+
+
+def wait_for_fresh_brom(usb, poll=0.25, baseline=None):
     """Return a BROM device that appeared after the baseline snapshot.
 
     A payload session left by an earlier command stays enumerated, so what
-    was already attached is recorded first. Identity is the physical port; a
-    device that disappears is dropped from the baseline, so a reconnect at
-    the same port counts as fresh again.
+    was already attached is recorded first by physical location and
+    bus/address. A persistent device is not fresh; one that re-enumerated at
+    the same location is. A location that disappears is dropped, so a later
+    reconnection counts as fresh again. Two fresh devices at once are
+    ambiguous and refused.
     """
-    baseline = {_usb_identity(dev) for dev in _brom_devices(usb)}
+    if baseline is None:
+        baseline = _brom_devices(usb)
+    baseline = _brom_baseline(baseline)
     while True:
         current = _brom_devices(usb)
-        fresh = [dev for dev in current if _usb_identity(dev) not in baseline]
+        fresh = []
+        present = set()
+        for dev in current:
+            location = _usb_location(dev)
+            present.add(location)
+            if _usb_enumeration(dev) not in baseline.get(location, ()):
+                fresh.append(dev)
+        if len(fresh) > 1:
+            raise RuntimeError(
+                "{} BROM devices appeared at once; refusing to guess".format(
+                    len(fresh)
+                )
+            )
         if fresh:
             return fresh[0]
-        baseline &= {_usb_identity(dev) for dev in current}
+        for location in list(baseline):
+            if location not in present:
+                del baseline[location]
         time.sleep(poll)
+
+
+def find_brom(usb, poll=0.25):
+    """Return ``(device, attached)`` for the BROM to drive.
+
+    An earlier payload session can still be enumerated when a command
+    starts, so a single already attached BROM is tried once before waiting;
+    its handshake decides whether it is usable or a stale payload to
+    replace. With several attached BROMs the target is ambiguous, so
+    discovery waits for one to enumerate.
+    """
+    attached = _brom_devices(usb)
+    if len(attached) == 1:
+        log("BROM 0e8d:0003 is already attached; trying it before waiting")
+        return attached[0], True
+    if attached:
+        log("{} BROM devices are already attached; waiting for a new "
+            "one".format(len(attached)))
+    return wait_for_fresh_brom(usb, poll=poll, baseline=attached), False
 
 
 def p32_be(x):
@@ -217,6 +282,11 @@ class Device:
         self._owns_channel = False
         self.usb_control = usb_control
         self.simulated = channel is not None
+        # True while the open channel is the BROM that was already attached
+        # when discovery started. It is cleared after the first handshake, so
+        # a stale payload is replaced at most once and never after the
+        # payload load has begun.
+        self.attached_brom = False
         self.pid = None
         self.part = None
         if port and channel is not None:
@@ -325,9 +395,10 @@ class Device:
         """Wait for a device and open it.
 
         On Linux a BROM is noticed on the USB bus, because an existing
-        payload session keeps it enumerated without a new tty. What counts
-        is a BROM that appeared after the wait began, not one already
-        attached. AMONET_SERIAL=1 keeps the old tty hotplug wait instead.
+        payload session keeps it enumerated without a new tty. A single
+        already attached BROM is tried once (its handshake decides whether
+        it is stale), otherwise the wait needs a BROM that appeared after it
+        began. AMONET_SERIAL=1 keeps the old tty hotplug wait instead.
         """
         import os
         import serial
@@ -341,8 +412,9 @@ class Device:
                 and not os.environ.get("AMONET_SERIAL")):
             usb = _usb_core()
             if usb is not None:
-                dev = wait_for_fresh_brom(usb)
+                dev, attached = find_brom(usb)
                 self.pid = 0x0003
+                self.attached_brom = attached
                 log("Found BROM device 0e8d:0003 on USB")
                 self._open_channel(None, udev=dev)
                 return
@@ -420,7 +492,42 @@ class Device:
         self.dev.write(out_str)
         return self.dev.read()
 
+    def _reopen_fresh_brom(self):
+        """Close the stale channel and open the next freshly enumerated BROM."""
+        usb = _usb_core()
+        if usb is None:
+            raise BromError("pyusb is not installed")
+        self.attached_brom = False
+        self.close()
+        dev = wait_for_fresh_brom(usb)
+        self.pid = 0x0003
+        log("Found a fresh BROM device 0e8d:0003 on USB")
+        self._open_channel(None, udev=dev)
+
     def handshake(self):
+        """Complete the BROM handshake, replacing a stale payload session.
+
+        An earlier command can leave a payload session enumerated, and
+        find_device tries it once. When that attached device does not answer
+        the BROM handshake (a payload replies with something other than the
+        BROM bytes, or times out), close it and wait for a freshly
+        enumerated BROM, then handshake once more. Only the initial attached
+        attempt is replaced: a channel from an explicit port, a simulated
+        channel, or any handshake after the first is never retried on a
+        different device, so the payload load cannot move mid-flight.
+        """
+        try:
+            self._handshake()
+        except RuntimeError:
+            if not self.attached_brom:
+                raise
+            log("Attached BROM did not answer the handshake; the payload "
+                "session looks stale, waiting for a fresh BROM")
+            self._reopen_fresh_brom()
+            self._handshake()
+        self.attached_brom = False
+
+    def _handshake(self):
         # look for start byte
         # Let the freshly enumerated BROM settle and drop stale bytes first
         # (Echo Plus 2 gave "Serial protocol mismatch" without it).
@@ -452,7 +559,13 @@ class Device:
         self.dev.write(command)
         self.dev.flushInput()
 
-    def read32(self, addr, size=1):
+    def read32(self, addr, size=1, status=(b"\x00\x00",)):
+        """Read words from ``addr``, accepting a status in ``status``.
+
+        The default keeps the strict zero status for every caller. The DA
+        warm-up also accepts the donor BROM's 0x0003, which returns the word
+        rather than failing; any other status still raises.
+        """
         result = []
 
         self.dev.write(b'\xd1')
@@ -470,7 +583,12 @@ class Device:
             data = struct.unpack('>I', self.dev.read(4))[0]
             result.append(data)
 
-        self.check(self.dev.read(2), b'\x00\x00') # status
+        reply = self.dev.read(2) # status
+        if reply not in status:
+            raise RuntimeError(
+                "ERROR: Serial protocol mismatch: got {!r} expected one of "
+                "{!r}".format(reply, tuple(status))
+            )
 
         # support scalar
         if len(result) == 1:
@@ -613,9 +731,11 @@ class Device:
     def _da_prime(self):
         # The donor loader warms the DA path before the first pointer rewrite.
         # Its failure is not fatal: the access below reports the real error.
+        # This one read answers status 0x0003 on the donor BROM while still
+        # returning the word, so it is accepted here and nowhere else.
         try:
             self.cmd_da(0, 0, 1)
-            self.read32(0x10007050)
+            self.read32(0x10007050, status=(b"\x00\x00", b"\x00\x03"))
         except (BromError, RuntimeError):
             pass
 

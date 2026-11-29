@@ -156,6 +156,22 @@ class SelectionTest(unittest.TestCase):
         with mock.patch.object(common, "port_info", return_value=info):
             self.assertIs(common.usb_device_for_port("/dev/ttyACM1", core), only)
 
+    def test_mismatched_location_never_uses_a_lone_device(self):
+        only = FakeDevice(ports=(2,))
+        core = FakeCore([[only]])
+        info = types.SimpleNamespace(location="9-9:1.0", serial_number=None)
+        with mock.patch.object(common, "port_info", return_value=info):
+            with self.assertRaisesRegex(RuntimeError, "cannot match"):
+                common.usb_device_for_port("/dev/ttyACM1", core)
+
+    def test_mismatched_serial_never_uses_a_lone_device(self):
+        only = FakeDevice(ports=None, serial_number="OTHER")
+        core = FakeCore([[only]])
+        info = types.SimpleNamespace(location=None, serial_number="WANTED")
+        with mock.patch.object(common, "port_info", return_value=info):
+            with self.assertRaisesRegex(RuntimeError, "cannot match"):
+                common.usb_device_for_port("/dev/ttyACM1", core)
+
 
 class DiscoveryTest(unittest.TestCase):
 
@@ -188,6 +204,39 @@ class DiscoveryTest(unittest.TestCase):
         core = FakeCore([[old], [], [new]])
         with mock.patch.object(common.time, "sleep"):
             self.assertIs(common.wait_for_fresh_brom(core), new)
+
+    def test_new_enumeration_beside_a_persistent_device_is_fresh(self):
+        old = FakeDevice(ports=(1,), address=4)
+        new = FakeDevice(ports=(1,), address=7)
+        core = FakeCore([[old], [old, new]])
+        with mock.patch.object(common.time, "sleep"):
+            self.assertIs(common.wait_for_fresh_brom(core), new)
+
+    def test_two_fresh_devices_are_rejected_as_ambiguous(self):
+        one = FakeDevice(ports=(1,), address=4)
+        two = FakeDevice(ports=(2,), address=5)
+        core = FakeCore([[], [one, two]])
+        with mock.patch.object(common.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "refusing to guess"):
+                common.wait_for_fresh_brom(core)
+
+
+class FindBromTest(unittest.TestCase):
+
+    def test_single_attached_brom_is_tried_first(self):
+        only = FakeDevice(ports=(1,))
+        core = FakeCore([[only]])
+        with mock.patch.object(common.time, "sleep") as sleep:
+            self.assertEqual(common.find_brom(core), (only, True))
+        sleep.assert_not_called()
+
+    def test_multiple_attached_broms_wait_for_a_new_one(self):
+        old1 = FakeDevice(ports=(1,), address=3)
+        old2 = FakeDevice(ports=(2,), address=4)
+        fresh = FakeDevice(ports=(3,), address=5)
+        core = FakeCore([[old1, old2], [old1, old2, fresh]])
+        with mock.patch.object(common.time, "sleep"):
+            self.assertEqual(common.find_brom(core), (fresh, False))
 
 
 class ChannelLifecycleTest(unittest.TestCase):
@@ -248,6 +297,81 @@ class ChannelLifecycleTest(unittest.TestCase):
         self.assertFalse(channel.closed)
 
 
+class HandshakeChannel:
+    """Replay handshake bytes, or fail the first read."""
+
+    def __init__(self, replies=(), error=None):
+        self.replies = list(replies)
+        self.error = error
+        self.writes = []
+        self.closed = False
+
+    def write(self, data):
+        self.writes.append(bytes(data))
+
+    def read(self, size=1):
+        if self.error is not None:
+            raise self.error
+        return self.replies.pop(0)
+
+    def close(self):
+        self.closed = True
+
+
+class HandshakeRecoveryTest(unittest.TestCase):
+
+    def test_attached_payload_is_replaced_by_a_fresh_brom_once(self):
+        stale = HandshakeChannel(
+            error=RuntimeError("BROM does not answer the handshake")
+        )
+        fresh = HandshakeChannel(replies=[b"\x5f", b"\xf5", b"\xaf", b"\xfa"])
+        stale_target, fresh_target = object(), object()
+        channels = {id(stale_target): stale, id(fresh_target): fresh}
+        opened = []
+
+        def open_channel(device, port, udev=None):
+            opened.append(udev)
+            device.dev = channels[id(udev)]
+            device._owns_channel = True
+
+        with mock.patch.dict(sys.modules, {"serial": types.ModuleType("serial")}), \
+                mock.patch.object(common, "_usb_core", return_value=object()), \
+                mock.patch.object(common, "find_brom",
+                                  return_value=(stale_target, True)), \
+                mock.patch.object(common, "wait_for_fresh_brom",
+                                  return_value=fresh_target), \
+                mock.patch.object(Device, "_open_channel", autospec=True,
+                                  side_effect=open_channel):
+            device = Device()
+            device.find_device()
+            self.assertTrue(device.attached_brom)
+            device.handshake()
+
+        self.assertEqual(opened, [stale_target, fresh_target])
+        self.assertTrue(stale.closed)
+        self.assertEqual(fresh.writes, [b"\xa0", b"\x0a", b"\x50", b"\x05"])
+        self.assertFalse(device.attached_brom)
+
+    def test_explicit_port_never_reopens_another_device(self):
+        channel = HandshakeChannel(error=RuntimeError("mismatch"))
+        device = Device(channel=channel)
+        with mock.patch.object(common, "wait_for_fresh_brom") as wait:
+            with self.assertRaisesRegex(RuntimeError, "mismatch"):
+                device.handshake()
+        wait.assert_not_called()
+
+    def test_no_recovery_after_the_first_handshake(self):
+        channel = HandshakeChannel(replies=[b"\x5f", b"\xf5", b"\xaf", b"\xfa"])
+        device = Device(channel=channel)
+        device.attached_brom = True
+        with mock.patch.object(common, "wait_for_fresh_brom") as wait:
+            device.handshake()
+            channel.error = RuntimeError("mismatch")
+            with self.assertRaisesRegex(RuntimeError, "mismatch"):
+                device.handshake()
+        wait.assert_not_called()
+
+
 class Read32StatusTest(unittest.TestCase):
 
     ADDRESS = 0x10007050
@@ -271,6 +395,43 @@ class Read32StatusTest(unittest.TestCase):
     def test_zero_status_returns_the_word(self):
         device = Device(channel=ScriptedChannel(self._replies(b"\x00\x00")))
         self.assertEqual(device.read32(self.ADDRESS), self.WORD)
+
+    def test_accepted_0003_returns_the_word(self):
+        channel = ScriptedChannel(self._replies(b"\x00\x03"))
+        device = Device(channel=channel)
+        self.assertEqual(
+            device.read32(self.ADDRESS, status=(b"\x00\x00", b"\x00\x03")),
+            self.WORD,
+        )
+        self.assertEqual(channel.replies, [])
+
+    def test_other_status_is_rejected_when_0003_is_accepted(self):
+        device = Device(channel=ScriptedChannel(self._replies(b"\x00\x01")))
+        with self.assertRaisesRegex(RuntimeError, "got b'\\\\x00\\\\x01'"):
+            device.read32(self.ADDRESS, status=(b"\x00\x00", b"\x00\x03"))
+
+    def test_da_prime_consumes_the_full_0003_frame(self):
+        channel = ScriptedChannel(self._prime_replies(b"\x00\x03"))
+        device = Device(channel=channel)
+        device._da_prime()
+        self.assertEqual(channel.replies, [])
+
+    def _prime_replies(self, status):
+        return [
+            b"\xda",
+            struct.pack(">I", 0),
+            struct.pack(">I", 0),
+            struct.pack(">I", 1),
+            b"\x00\x00",
+            b"\x00",
+            b"\x00\x00",
+            b"\xd1",
+            struct.pack(">I", self.ADDRESS),
+            struct.pack(">I", 1),
+            b"\x00\x00",
+            struct.pack(">I", self.WORD),
+            status,
+        ]
 
 
 class CliCloseTest(unittest.TestCase):
