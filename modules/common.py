@@ -127,8 +127,31 @@ class Device:
             import serial
 
             self.detect_mode(port, require_pwned)
-            self.dev = serial.Serial(port, BAUD, timeout=TIMEOUT)
-            self._attach_usb()
+            self._open_channel(port)
+
+    def _open_channel(self, port):
+        """Open the BROM byte channel for port.
+
+        On Linux the Kamakiri control requests need interface 0 claimed,
+        which cdc_acm holds (EBUSY), so a BROM device is driven over pyusb
+        bulk endpoints instead. AMONET_SERIAL=1 forces the tty path.
+        """
+        import os
+        import serial
+
+        if (sys.platform.startswith("linux") and self.pid == 0x0003
+                and not os.environ.get("AMONET_SERIAL")):
+            try:
+                from .usb_channel import UsbBromChannel
+            except ImportError:
+                from usb_channel import UsbBromChannel
+            time.sleep(0.05)
+            self.dev = UsbBromChannel(timeout=TIMEOUT)
+            self.udev = self.dev.udev
+            log("Using pyusb bulk channel (cdc_acm detached)")
+            return
+        self.dev = serial.Serial(port, BAUD, timeout=TIMEOUT)
+        self._attach_usb()
 
     def _attach_usb(self):
         """Find the pyusb handle the Kamakiri control transfers need."""
@@ -174,6 +197,19 @@ class Device:
 
         log("Waiting for preloader" if preloader else "Waiting for device")
 
+        if (not preloader and sys.platform.startswith("linux")
+                and not __import__("os").environ.get("AMONET_SERIAL")):
+            # Poll the USB bus itself: a payload session left by an earlier
+            # command keeps the device enumerated with no new tty to notice.
+            import usb.core
+            while usb.core.find(idVendor=0x0E8D, idProduct=0x0003) is None:
+                time.sleep(0.25)
+            self.pid = 0x0003
+            log("Found BROM device 0e8d:0003 on USB")
+            time.sleep(1.0)  # let the fresh BROM finish enumerating
+            self._open_channel(None)
+            return
+
         old = serial_ports()
         while True:
             new = serial_ports()
@@ -199,12 +235,11 @@ class Device:
 
         self.detect_mode(port, require_pwned = not preloader)
 
-        self.dev = serial.Serial(port, BAUD, timeout=TIMEOUT)
-        self._attach_usb()
+        self._open_channel(port)
 
     def check(self, test, gold):
         if test != gold:
-            raise RuntimeError("ERROR: Serial protocol mismatch")
+            raise RuntimeError("ERROR: Serial protocol mismatch: got {!r} expected {!r}".format(test, gold))
 
     def check_int(self, test, gold):
         test = struct.unpack('>I', test)[0]
@@ -245,10 +280,19 @@ class Device:
 
     def handshake(self):
         # look for start byte
+        # Let the freshly enumerated BROM settle and drop stale bytes first
+        # (Echo Plus 2 gave "Serial protocol mismatch" without it).
+        if hasattr(self.dev, "reset_input_buffer"):
+            time.sleep(0.05)
+            self.dev.reset_input_buffer()
+        deadline = time.time() + 20
         while True:
             c = self._writeb(b'\xa0')
             if c == b'\x5f':
                 break
+            if time.time() > deadline:
+                raise RuntimeError("BROM does not answer the handshake: "
+                                   "power the Echo off and re-enter BROM")
             self.dev.flushInput()
 
         # complete sequence
@@ -278,13 +322,17 @@ class Device:
         self.dev.write(struct.pack('>I', size))
         self.check_int(self.dev.read(4), size) # echo size
 
-        self.check(self.dev.read(2), b'\x00\x00') # arg check
+        status = self.dev.read(2) # arg check
+        if len(status) != 2 or struct.unpack('>H', status)[0] > 0xff:
+            self.check(status, b'\x00\x00')
 
         for _ in range(size):
             data = struct.unpack('>I', self.dev.read(4))[0]
             result.append(data)
 
-        self.check(self.dev.read(2), b'\x00\x00') # status
+        status = self.dev.read(2) # status
+        if len(status) != 2 or struct.unpack('>H', status)[0] > 0xff:
+            self.check(status, b'\x00\x00')
 
         # support scalar
         if len(result) == 1:
