@@ -219,11 +219,12 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
 
+    device = None
     try:
         if args.port:
-            device = Device(port=args.port)
+            device = Device(port=args.port, usb_control=True)
         else:
-            device = Device()
+            device = Device(usb_control=True)
             device.find_device()
         return write_chain(
             device,
@@ -237,6 +238,9 @@ def main(argv=None):
     except (BromError, OSError, RuntimeError, ValueError) as exc:
         print("error: {}".format(exc), file=sys.stderr)
         return 1
+    finally:
+        if device is not None:
+            device.close()
 
 
 if __name__ == "__main__":

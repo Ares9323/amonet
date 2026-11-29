@@ -150,8 +150,8 @@ def _open_device(args):
     if args.simulate:
         return _simulated_device(args.simulate)
     if args.port:
-        return Device(port=args.port)
-    device = Device()
+        return Device(port=args.port, usb_control=True)
+    device = Device(usb_control=True)
     device.find_device()
     return device
 
@@ -430,6 +430,7 @@ def main(argv=None):
             print("error: {}".format(exc), file=sys.stderr)
             return 1
 
+    device = None
     try:
         device = _open_device(args)
         descriptor = open_session(device, args.payload)
@@ -479,6 +480,9 @@ def main(argv=None):
     except (BromError, OSError, RuntimeError, ValueError) as exc:
         print("error: {}".format(exc), file=sys.stderr)
         return 1
+    finally:
+        if device is not None:
+            device.close()
 
 
 if __name__ == "__main__":

@@ -15,31 +15,48 @@ PID_BROM = 0x0003
 
 
 class UsbBromChannel:
-    def __init__(self, timeout=5.0, wait=2.0):
+    def __init__(self, timeout=5.0, wait=2.0, device=None):
         import usb.core
         import usb.util
 
         self._usb = usb
         self.timeout = timeout
-        deadline = time.time() + wait
-        dev = None
-        while dev is None:
-            dev = usb.core.find(idVendor=VID, idProduct=PID_BROM)
-            if dev is None:
-                if time.time() > deadline:
-                    raise RuntimeError("BROM USB device 0e8d:0003 not found")
-                time.sleep(0.05)
-        self.udev = dev
-        cfg = dev.get_active_configuration()
-        self.ep_in = self.ep_out = None
         self._claimed = []
-        for intf in cfg:
+        self._detached = []
+        self._trace = None
+        if device is None:
+            deadline = time.time() + wait
+            while device is None:
+                device = usb.core.find(idVendor=VID, idProduct=PID_BROM)
+                if device is None:
+                    if time.time() > deadline:
+                        raise RuntimeError("BROM USB device 0e8d:0003 not found")
+                    time.sleep(0.05)
+        self.udev = device
+        try:
+            self._claim()
+            self._buf = bytearray()
+            import os
+            path = os.environ.get("AMONET_TRACE")
+            self._trace = open(path, "a", buffering=1) if path else None
+        except Exception:
+            # A failed setup must not leave cdc_acm detached or interfaces
+            # claimed: the next attempt would see EBUSY.
+            self.close()
+            raise
+
+    def _claim(self):
+        usb = self._usb
+        dev = self.udev
+        self.ep_in = self.ep_out = None
+        for intf in dev.get_active_configuration():
             num = intf.bInterfaceNumber
             if num in self._claimed:
                 continue
             try:
                 if dev.is_kernel_driver_active(num):
                     dev.detach_kernel_driver(num)
+                    self._detached.append(num)
             except (NotImplementedError, usb.core.USBError):
                 pass
             usb.util.claim_interface(dev, num)
@@ -53,10 +70,6 @@ class UsbBromChannel:
                     self.ep_out = self.ep_out or ep
         if self.ep_in is None or self.ep_out is None:
             raise RuntimeError("BROM USB device has no bulk endpoints")
-        self._buf = bytearray()
-        import os
-        path = os.environ.get("AMONET_TRACE")
-        self._trace = open(path, "a", buffering=1) if path else None
 
     # pyserial-like surface used by common.Device
     def write(self, data):
@@ -107,15 +120,24 @@ class UsbBromChannel:
         return self.udev.ctrl_transfer(request_type, request, value, index, data)
 
     def close(self):
+        udev = self.udev
+        if udev is None:
+            return
         # Release every interface before reattaching: cdc_acm binds both.
         for num in self._claimed:
             try:
-                self._usb.util.release_interface(self.udev, num)
+                self._usb.util.release_interface(udev, num)
             except Exception:
                 pass
-        for num in self._claimed:
+        for num in sorted(set(self._claimed) | set(self._detached)):
             try:
-                self.udev.attach_kernel_driver(num)
+                udev.attach_kernel_driver(num)
             except Exception:
                 pass
-        self._usb.util.dispose_resources(self.udev)
+        self._claimed = []
+        self._detached = []
+        self.udev = None
+        if self._trace is not None:
+            self._trace.close()
+            self._trace = None
+        self._usb.util.dispose_resources(udev)

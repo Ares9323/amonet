@@ -25,6 +25,15 @@ The transport needs two BROM offsets, and neither has been read from this unit:
 unit. The `identity` command must confirm the BROM version before any write.
 The MT8163 target keeps its existing GCPU path and builds no stage1.
 
+On Linux, `cdc_acm` owns interface 0 of the `0e8d:0003` BROM, so the Kamakiri
+control requests fail with EBUSY. The host therefore drives the BROM over pyusb
+bulk endpoints (install `pyusb`), detaching `cdc_acm` for the session and
+reattaching it on close. An explicit `--port` is matched to the same physical
+USB device through its sysfs port path, never to whichever BROM is listed
+first. Set `AMONET_SERIAL=1` to force the tty path instead; the Lidar commands
+refuse that fallback when pyusb is missing, because their control requests need
+the claimed interface.
+
 The SoC makefile enables stage1 by defining `STAGE1_ADDR`; `mt8167` does, so it
 builds `payload.bin`, `pl.bin` and `stage1.bin`. The GNU cross compiler is used
 when it is on `PATH`; otherwise the Makefile falls back to clang, ld.lld and

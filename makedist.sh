@@ -138,7 +138,7 @@ for DEVICE in "${DEVICES[@]}"; do
   cp bin/${DEVICE}/{preloader.img,lk.bin,tz.img,tee-payload.bin,${DEVICE}-kaeru.bin,twrp.img} ${OUT}/unlock/amonet/bin/
 
   mkdir -p ${OUT}/unlock/amonet/modules
-  cp modules/{common.py,gpt.py,handshake.py,handshake2.py,load_payload.py,logger.py,main.py} ${OUT}/unlock/amonet/modules/
+  cp modules/{common.py,gpt.py,handshake.py,handshake2.py,load_payload.py,logger.py,main.py,usb_channel.py} ${OUT}/unlock/amonet/modules/
 
   mkdir -p ${OUT}/unlock/amonet/brom-payload/build/mt8163
   cp brom-payload/build/mt8163/{payload.bin,pl.bin} ${OUT}/unlock/amonet/brom-payload/build/mt8163/

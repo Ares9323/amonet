@@ -202,6 +202,13 @@ def main():
     check_modemmanager()
 
     dev = Device()
+    try:
+        _install(dev)
+    finally:
+        dev.close()
+
+
+def _install(dev):
     dev.find_device()
 
     # 0.1) Handshake

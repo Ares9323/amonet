@@ -73,6 +73,100 @@ def stock_preloader(port):
     return info is not None and info.pid == 0x2000 and info.manufacturer != "PWNED"
 
 
+def _usb_core():
+    """Return usb.core, or None when pyusb is not installed."""
+    try:
+        import usb.core
+    except ImportError:
+        return None
+    return usb.core
+
+
+def _usb_location(dev):
+    """Return pyusb's physical port path, e.g. "1-1.2", or None."""
+    ports = getattr(dev, "port_numbers", None)
+    if not ports:
+        return None
+    return "{}-{}".format(dev.bus, ".".join(str(p) for p in ports))
+
+
+def _usb_identity(dev):
+    """Stable discovery identity: physical port first, then bus/address."""
+    return _usb_location(dev) or (dev.bus, dev.address)
+
+
+def _brom_devices(usb):
+    return list(usb.find(find_all=True, idVendor=0x0E8D, idProduct=0x0003) or ())
+
+
+def usb_device_for_port(port, usb=None):
+    """Return the pyusb device behind serial ``port``.
+
+    pyserial reports the physical port in ``location`` (for example
+    ``1-1.2:1.0``); pyusb exposes the same path as ``bus`` plus
+    ``port_numbers``. An explicit port must never silently drive a different
+    0e8d:0003, so an unmapped or ambiguous port is an error.
+    """
+    info = port_info(port)
+    if info is None:
+        raise RuntimeError("no USB information for serial port {}".format(port))
+    usb = usb or _usb_core()
+    if usb is None:
+        raise RuntimeError("pyusb is not installed")
+    devices = _brom_devices(usb)
+    if not devices:
+        raise RuntimeError("no BROM USB device 0e8d:0003 is attached")
+
+    location = getattr(info, "location", None)
+    if location:
+        wanted = location.split(":")[0]
+        matched = [dev for dev in devices if _usb_location(dev) == wanted]
+        if len(matched) == 1:
+            return matched[0]
+        if len(matched) > 1:
+            raise RuntimeError(
+                "serial port {} maps to {} BROM USB devices".format(
+                    port, len(matched)
+                )
+            )
+
+    serial_number = getattr(info, "serial_number", None)
+    if serial_number:
+        matched = [
+            dev for dev in devices
+            if getattr(dev, "serial_number", None) == serial_number
+        ]
+        if len(matched) == 1:
+            return matched[0]
+
+    if len(devices) == 1:
+        return devices[0]
+
+    raise RuntimeError(
+        "cannot match serial port {} to one of {} BROM USB devices".format(
+            port, len(devices)
+        )
+    )
+
+
+def wait_for_fresh_brom(usb, poll=0.25):
+    """Return a BROM device that appeared after the baseline snapshot.
+
+    A payload session left by an earlier command stays enumerated, so what
+    was already attached is recorded first. Identity is the physical port; a
+    device that disappears is dropped from the baseline, so a reconnect at
+    the same port counts as fresh again.
+    """
+    baseline = {_usb_identity(dev) for dev in _brom_devices(usb)}
+    while True:
+        current = _brom_devices(usb)
+        fresh = [dev for dev in current if _usb_identity(dev) not in baseline]
+        if fresh:
+            return fresh[0]
+        baseline &= {_usb_identity(dev) for dev in current}
+        time.sleep(poll)
+
+
 def p32_be(x):
     return struct.pack(">I", x)
 
@@ -113,11 +207,15 @@ class Identity:
 
 class Device:
 
-    def __init__(self, port=None, channel=None, require_pwned=True, udev=None):
+    def __init__(self, port=None, channel=None, require_pwned=True, udev=None,
+                 usb_control=False):
         self.dev = channel
         self.udev = udev
-        # A simulated channel answers control transfers with the modelled BROM
+        # The caller owns an injected channel; only a channel this Device
+        # opens is closed here. A simulated channel answers control transfers
         # and does not sit behind an operator, so no interactive pause is shown.
+        self._owns_channel = False
+        self.usb_control = usb_control
         self.simulated = channel is not None
         self.pid = None
         self.part = None
@@ -127,41 +225,75 @@ class Device:
             import serial
 
             self.detect_mode(port, require_pwned)
-            self._open_channel(port)
+            try:
+                self._open_channel(port)
+            except Exception:
+                self.close()
+                raise
 
-    def _open_channel(self, port):
+    def _open_channel(self, port, udev=None):
         """Open the BROM byte channel for port.
 
         On Linux the Kamakiri control requests need interface 0 claimed,
         which cdc_acm holds (EBUSY), so a BROM device is driven over pyusb
         bulk endpoints instead. AMONET_SERIAL=1 forces the tty path.
+        ``usb_control`` refuses to fall back to a tty when pyusb is absent,
+        because the Kamakiri path cannot issue its control requests there.
         """
         import os
         import serial
 
         if (sys.platform.startswith("linux") and self.pid == 0x0003
                 and not os.environ.get("AMONET_SERIAL")):
-            try:
-                from .usb_channel import UsbBromChannel
-            except ImportError:
-                from usb_channel import UsbBromChannel
-            time.sleep(0.05)
-            self.dev = UsbBromChannel(timeout=TIMEOUT)
-            self.udev = self.dev.udev
-            log("Using pyusb bulk channel (cdc_acm detached)")
-            return
+            usb = _usb_core()
+            if usb is not None:
+                target = udev if udev is not None else self.udev
+                if target is None:
+                    target = usb_device_for_port(port, usb)
+                try:
+                    from .usb_channel import UsbBromChannel
+                except ImportError:
+                    from usb_channel import UsbBromChannel
+                self.dev = UsbBromChannel(timeout=TIMEOUT, device=target)
+                self._owns_channel = True
+                self.udev = self.dev.udev
+                log("Using pyusb bulk channel (cdc_acm detached)")
+                return
+            if self.usb_control:
+                raise BromError(
+                    "pyusb is required to drive the Lidar BROM; install "
+                    "pyusb or set AMONET_SERIAL=1 to force the tty path"
+                )
         self.dev = serial.Serial(port, BAUD, timeout=TIMEOUT)
-        self._attach_usb()
+        self._owns_channel = True
+        self._attach_usb(port)
 
-    def _attach_usb(self):
+    def _attach_usb(self, port=None):
         """Find the pyusb handle the Kamakiri control transfers need."""
         if self.udev is not None or self.preloader:
             return
-        try:
-            import usb.core
-        except ImportError:
+        usb = _usb_core()
+        if usb is None:
             return
-        self.udev = usb.core.find(idVendor=0x0E8D, idProduct=0x0003)
+        if port and self.pid == 0x0003:
+            try:
+                self.udev = usb_device_for_port(port, usb)
+            except RuntimeError as exc:
+                if self.usb_control:
+                    raise BromError(str(exc)) from exc
+                log("No pyusb handle for {}: {}".format(port, exc))
+            return
+        self.udev = usb.find(idVendor=0x0E8D, idProduct=0x0003)
+
+    def close(self):
+        """Close the channel this Device opened; injected channels stay open."""
+        dev, self.dev = self.dev, None
+        owned, self._owns_channel = self._owns_channel, False
+        self.udev = None
+        if dev is not None and owned:
+            close = getattr(dev, "close", None)
+            if close is not None:
+                close()
 
     @property
     def preloader(self):
@@ -190,6 +322,14 @@ class Device:
         return self.preloader
 
     def find_device(self,preloader=False):
+        """Wait for a device and open it.
+
+        On Linux a BROM is noticed on the USB bus, because an existing
+        payload session keeps it enumerated without a new tty. What counts
+        is a BROM that appeared after the wait began, not one already
+        attached. AMONET_SERIAL=1 keeps the old tty hotplug wait instead.
+        """
+        import os
         import serial
 
         if self.dev:
@@ -198,17 +338,19 @@ class Device:
         log("Waiting for preloader" if preloader else "Waiting for device")
 
         if (not preloader and sys.platform.startswith("linux")
-                and not __import__("os").environ.get("AMONET_SERIAL")):
-            # Poll the USB bus itself: a payload session left by an earlier
-            # command keeps the device enumerated with no new tty to notice.
-            import usb.core
-            while usb.core.find(idVendor=0x0E8D, idProduct=0x0003) is None:
-                time.sleep(0.25)
-            self.pid = 0x0003
-            log("Found BROM device 0e8d:0003 on USB")
-            time.sleep(1.0)  # let the fresh BROM finish enumerating
-            self._open_channel(None)
-            return
+                and not os.environ.get("AMONET_SERIAL")):
+            usb = _usb_core()
+            if usb is not None:
+                dev = wait_for_fresh_brom(usb)
+                self.pid = 0x0003
+                log("Found BROM device 0e8d:0003 on USB")
+                self._open_channel(None, udev=dev)
+                return
+            if self.usb_control:
+                raise BromError(
+                    "pyusb is required to drive the Lidar BROM; install "
+                    "pyusb or set AMONET_SERIAL=1 to force the tty path"
+                )
 
         old = serial_ports()
         while True:
@@ -322,17 +464,13 @@ class Device:
         self.dev.write(struct.pack('>I', size))
         self.check_int(self.dev.read(4), size) # echo size
 
-        status = self.dev.read(2) # arg check
-        if len(status) != 2 or struct.unpack('>H', status)[0] > 0xff:
-            self.check(status, b'\x00\x00')
+        self.check(self.dev.read(2), b'\x00\x00') # arg check
 
         for _ in range(size):
             data = struct.unpack('>I', self.dev.read(4))[0]
             result.append(data)
 
-        status = self.dev.read(2) # status
-        if len(status) != 2 or struct.unpack('>H', status)[0] > 0xff:
-            self.check(status, b'\x00\x00')
+        self.check(self.dev.read(2), b'\x00\x00') # status
 
         # support scalar
         if len(result) == 1:
