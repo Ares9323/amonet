@@ -3,7 +3,7 @@
 set -e
 
 VERSION=2.0.0
-LIDAR_VERSION=1.0.0
+LIDAR_VERSION=1.0.2
 
 # The Lidar archive has its own layout: the BROM flow installs the three images
 # from amonet/bin/ directly, so there is no META-INF, gptfix or fastbrick part.

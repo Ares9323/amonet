@@ -62,8 +62,7 @@ make -C brom-payload SOC=mt8167
 ./makedist.sh lidar
 ```
 
-The result is `dist/lidar/amonet-lidar-v1.0.0.zip` (1,377,967 bytes), laid out
-as:
+The result is `dist/lidar/amonet-lidar-v1.0.2.zip`, laid out as:
 
 ```text
 amonet/bootrom-step.sh
@@ -71,15 +70,12 @@ amonet/bin/preloader.img
 amonet/bin/lidar-kaeru.bin
 amonet/bin/tee-payload.bin
 amonet/brom-payload/build/mt8167/payload.bin
+amonet/brom-payload/build/mt8167/stage1.bin
 amonet/modules/...
 ```
 
-Maintainers attach that file to the `lidar-v1.0.0` GitHub release. Users
-download it from:
-
-```text
-https://github.com/TomGrozev/amonet/releases/download/lidar-v1.0.0/amonet-lidar-v1.0.0.zip
-```
+Maintainers attach that file to the `lidar-v1.0.2` GitHub release of this
+repository, and users download it from that release.
 
 Run `bash bootrom-step.sh` from the extracted `amonet/` tree with the unit in
 MT8167 BROM. The script clears the preloader header in BOOT0 area 1, writes
